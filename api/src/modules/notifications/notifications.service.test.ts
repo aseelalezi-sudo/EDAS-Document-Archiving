@@ -1,4 +1,4 @@
-import { NotFoundException } from "@nestjs/common";
+import { ForbiddenException, NotFoundException } from "@nestjs/common";
 import { NotificationLevel } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
 import { NotificationsService } from "./notifications.service";
@@ -6,6 +6,7 @@ import { NotificationsService } from "./notifications.service";
 const PRINCIPAL = { sub: "user-1" } as never;
 const EMPLOYEE = { id: "user-1", departmentId: "dept-fin", role: "EMPLOYEE" };
 const ADMIN = { id: "user-admin", departmentId: null, role: "SYSTEM_ADMIN" };
+const DOCUMENT = { departmentId: "dept-fin", folderId: "folder-1", ownerId: null };
 
 function buildService(actor: typeof EMPLOYEE | typeof ADMIN = EMPLOYEE) {
   const prisma = {
@@ -18,7 +19,12 @@ function buildService(actor: typeof EMPLOYEE | typeof ADMIN = EMPLOYEE) {
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     user: {
-      findMany: vi.fn().mockResolvedValue([{ id: "user-2" }, { id: "user-3" }]),
+      findMany: vi.fn().mockResolvedValue([
+        { id: "user-2", departmentId: "dept-fin" },
+        { id: "user-3", departmentId: "dept-hr" },
+        { id: "user-4", departmentId: "dept-fin" },
+        { id: "user-5", departmentId: null },
+      ]),
       findUnique: vi.fn().mockResolvedValue({ departmentId: "dept-fin" }),
     },
   };
@@ -28,6 +34,10 @@ function buildService(actor: typeof EMPLOYEE | typeof ADMIN = EMPLOYEE) {
   const access = {
     resolveActor: vi.fn().mockResolvedValue(actor),
     isGlobal: vi.fn().mockReturnValue(actor.role === "SYSTEM_ADMIN"),
+    assertDepartmentScope: vi.fn(async (user: { departmentId: string | null }) => {
+      if (user.departmentId !== DOCUMENT.departmentId) throw new ForbiddenException();
+    }),
+    permissionsFor: vi.fn(async (user: { id: string }) => new Set(user.id === "user-4" ? ["VIEW"] : ["VIEW", "APPROVE"])),
   };
   const audit = { record: vi.fn().mockResolvedValue(undefined) };
   return { service: new NotificationsService(prisma as never, access as never, audit as never), prisma, audit };
@@ -45,28 +55,25 @@ describe("NotificationsService push", () => {
     expect(note.id).toBe("note-new");
   });
 
-  it("fans out to every active holder of the role", async () => {
+  it("sends only to active role holders with document scope and approval permission", async () => {
     const { service, prisma } = buildService();
 
-    await expect(service.pushToRole("SUPERVISOR", { title: "اعتماد", message: "بانتظارك" })).resolves.toBe(2);
+    await expect(service.pushToRole("SUPERVISOR", DOCUMENT, { title: "اعتماد", message: "بانتظارك" })).resolves.toBe(1);
 
-    expect(prisma.user.findMany).toHaveBeenCalledWith({ where: { role: "SUPERVISOR", status: "ACTIVE" }, select: { id: true } });
+    expect(prisma.user.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { role: "SUPERVISOR", status: "ACTIVE" } }));
     expect(prisma.notification.createMany).toHaveBeenCalledWith({
-      data: [
-        { userId: "user-2", title: "اعتماد", message: "بانتظارك", level: NotificationLevel.INFO, entityType: null, entityId: null },
-        { userId: "user-3", title: "اعتماد", message: "بانتظارك", level: NotificationLevel.INFO, entityType: null, entityId: null },
-      ],
+      data: [{ userId: "user-2", title: "اعتماد", message: "بانتظارك", level: NotificationLevel.INFO, entityType: null, entityId: null }],
     });
   });
 
-  it("broadcasts once when the role has no active user", async () => {
+  it("skips delivery when the role has no eligible recipient", async () => {
     const { service, prisma } = buildService();
     prisma.user.findMany.mockResolvedValue([]);
 
-    await expect(service.pushToRole("ARCHIVIST", { title: "تنبيه", message: "نص" })).resolves.toBe(0);
+    await expect(service.pushToRole("ARCHIVIST", DOCUMENT, { title: "تنبيه", message: "نص" })).resolves.toBe(0);
 
     expect(prisma.notification.createMany).not.toHaveBeenCalled();
-    expect(prisma.notification.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ userId: null }) }));
+    expect(prisma.notification.create).not.toHaveBeenCalled();
   });
 });
 

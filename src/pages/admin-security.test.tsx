@@ -288,3 +288,72 @@ describe("security policies (API)", () => {
     await waitFor(() => expect(app.toast).toHaveBeenCalledWith({ type: "warning", title: "تم إلغاء جلسات جميع المستخدمين" }));
   });
 });
+
+describe("security policies — remaining branches", () => {
+  it("falls back to defaults when stored JSON is corrupt", () => {
+    mockStore({
+      systemSettings: {
+        ...SETTINGS,
+        pwPolicy: "{not json",
+        blockedIPs: "[broken",
+        lanRanges: "",
+      },
+    });
+    mockApp();
+    renderPage();
+
+    expect(screen.getAllByText(t("nav.security")).length).toBeGreaterThan(0);
+    expect(screen.getByText("الإعدادات محفوظة")).toBeInTheDocument();
+    expect(screen.queryByText("10.0.0.9")).toBeNull();
+  });
+
+  it("edits the password history and temp validity fields", () => {
+    mockStore();
+    mockApp();
+    renderPage();
+
+    const history = screen.getAllByDisplayValue("5")[0];
+    fireEvent.change(history, { target: { value: "8" } });
+    expect(history).toHaveValue(8);
+    expect(screen.getByText("لديك تغييرات غير محفوظة")).toBeInTheDocument();
+
+    const tempValid = screen.getAllByRole("spinbutton")[8];
+    fireEvent.change(tempValid, { target: { value: "48" } });
+    expect(tempValid).toHaveValue(48);
+  });
+
+  it("toggles back to clean when discarding edge changes", () => {
+    mockStore();
+    mockApp();
+    renderPage();
+
+    fireEvent.change(screen.getAllByRole("spinbutton")[0], { target: { value: "18" } });
+    expect(screen.getByText("لديك تغييرات غير محفوظة")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "تجاهل" }));
+    expect(screen.getByText("الإعدادات محفوظة")).toBeInTheDocument();
+    expect(screen.getAllByRole("spinbutton")[0]).toHaveValue(14);
+  });
+
+  it("shows the empty locked account state", () => {
+    mockStore({
+      users: {
+        items: [
+          { id: "u-1", name: "أمل السبيعي", initials: "أس", color: "bg-navy-600", status: "active", failedAttempts: 0, activeSessions: 2 },
+        ],
+        update: vi.fn(),
+      },
+    });
+    mockApp();
+    renderPage();
+
+    expect(screen.getByText("لا حسابات مقفلة")).toBeInTheDocument();
+  });
+
+  it("disables revoke-all-sessions when there are no users", () => {
+    mockStore({ users: { items: [], update: vi.fn() } });
+    mockApp();
+    renderPage();
+
+    expect(screen.getByRole("button", { name: "إلغاء جميع الجلسات" })).toBeDisabled();
+  });
+});

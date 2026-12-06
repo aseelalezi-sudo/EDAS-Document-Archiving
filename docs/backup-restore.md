@@ -6,7 +6,7 @@
 
 | العنصر          | الهدف                                               |
 | --------------- | --------------------------------------------------- |
-| RPO             | ساعة واحدة (نسخ WAL كل 15 دقيقة + نسخة كاملة يومية) |
+| RPO             | الهدف ساعة واحدة. يتطلب قياس تأخر أرشيف WAL ونسخ كائنات MinIO وقاعدة الهوية في بيئة النشر |
 | RTO             | 4 ساعات للاستعادة الكاملة                           |
 | الاحتفاظ اليومي | 30 يومًا                                            |
 | الاحتفاظ الشهري | 12 شهرًا                                            |
@@ -16,8 +16,8 @@
 
 1. **PostgreSQL**: قاعدة `edas` كاملة، وتشمل المستخدمين والصلاحيات والمستندات و`AuditEvent` و`UserSession`.
 2. **MinIO**: كائنات `documents/` و`previews/`، مع تفعيل Bucket Versioning في `docker-compose.yml` لحماية الكتابة فوق النسخ.
-3. **إعدادات النشر**: ملفات `.env` ليست نسخة بيانات، لكن يجب حفظ قيم الأسرار في مدير أسرار خارجي، لا داخل النسخة.
-4. **مفتاح تشفير النسخ**: منفصل عن النسخة نفسها، وإلا فقد الغرض منه.
+3. **Keycloak**: أرشيف قاعدة H2 في إعداد Compose التجريبي. في الإنتاج تُدار الهوية بقاعدة PostgreSQL دائمة وتُنسخ ضمن خطة الاستعادة الخاصة بالنشر.
+4. **إعدادات النشر ومفاتيح التشفير**: احفظها في مدير أسرار مستقل عن النسخة.
 
 ## النسخة المحلية
 
@@ -26,7 +26,7 @@ BACKUP_DIR=/srv/edas-backups RETENTION_DAYS=30 bash scripts/backup/backup.sh
 bash scripts/backup/verify.sh /srv/edas-backups/<timestamp>
 ```
 
-`backup.sh` ينفّذ `pg_dump --format=custom` ثم يؤرشف حجم `miniodata`، ويكتب `SHA256SUMS` و`MANIFEST`. لا يوقف الحاوية.
+`backup.sh` يوقف خدمات Compose العاملة بالترتيب API ثم Keycloak ثم MinIO، ويأخذ نسخة PostgreSQL وأرشيفَي MinIO وهوية Keycloak، ويكتب `SHA256SUMS` و`MANIFEST`. يعيد تشغيل الخدمات التي أوقفها قبل الرفع الخارجي ويحاول استئنافها إذا فشل النسخ. خصّص نافذة صيانة وأوقف أي عمليات كتابة خارجية أثناء أخذ النسخة. احفظ نسخة من هوية Compose قبل إعادة إنشاء حاوية Keycloak.
 
 على Windows شُغّل السكربتان من Git Bash بمسارات بأسلوب ويندوز مع تعطيل تحويل مسارات MSYS (`MSYS_NO_PATHCONV=1`) وتمرير مسار `docker-compose.yml` بصيغة ويندوز؛ بدون ذلك فُسِّرت وسائط `-v` بشكل خاطئ. في الإنتاج (Linux) لا حاجة لذلك.
 
@@ -41,14 +41,9 @@ archive_command = 'test ! -f /archive/%f && cp %p /archive/%f'
 archive_timeout = 900
 ```
 
-ثم استخدم `pg_basebackup` أسبوعيًا. عند الاستعادة إلى نقطة زمنية:
+خذ نسخة أساس فعلية باستخدام `pg_basebackup` دوريًا، واحتفظ بسلسلة WAL بدءًا من تلك النسخة. اختبر الاستعادة على مثيل معزول يعمل بالإصدار الرئيسي نفسه. استعد نسخة الأساس إلى مجلد بيانات جديد، واضبط `restore_command` لجلب مقاطع الأرشيف و`recovery_target_time` للتوقيت المطلوب مع المنطقة الزمنية، وأنشئ ملف `recovery.signal` قبل تشغيل المثيل. تحقّق من أن السجل يثبت بلوغ الهدف، ثم طابق معرّفات الوثائق وبصماتها مع كائنات MinIO المستعادة. وثّق زمن آخر نقطة قابلة للاستعادة لكل من قاعدة البيانات والكائنات والهوية قبل اعتماد هدف RPO.
 
-```bash
-pg_restore --clean --if-exists --no-owner -d edas /backups/base.dump
-# ثم أعِد تشغيل PostgreSQL مع recovery_target_time في postgresql.auto.conf
-```
-
-لا تنفّذ `--clean` على قاعدة الإنتاج دون نسخة تحقق ناجحة وبموافقة صريحة.
+تُستخدم نسخة `pg_dump` اليومية للاستعادة المنطقية إلى قاعدة منفصلة. يشغّل `bash scripts/backup/pitr.test.sh` تمرين PostgreSQL مصغّرًا في Docker ويتحقق من استعادة معاملة سبقت التوقيت المطلوب واستبعاد معاملة لاحقة. [دليل الاستعادة إلى نقطة زمنية](https://www.postgresql.org/docs/16/continuous-archiving.html)
 
 ## MinIO
 
@@ -62,7 +57,7 @@ pg_restore --clean --if-exists --no-owner -d edas /backups/base.dump
 1. أنشئ قاعدة جديدة `edas_restore_<date>`، لا تعدّل `edas`.
 2. استعد `postgres.dump` إليها، ثم شغّل ترحيلات Prisma للتحقق من التوافق:
    `cd api && DATABASE_URL=... npx prisma migrate deploy`.
-3. استعد أرشيف MinIO إلى Bucket جديد `edas-documents-restore`.
+3. استعد MinIO إلى حجم جديد. في اختبار Compose، أنشئ حاوية Keycloak متوقفة، وانسخ `keycloak-data.tar` إلى `/opt/keycloak/data` بخيار `docker cp -a`، ثم شغّلها وتحقق من تسجيل الدخول بحساب أُنشئ بعد استيراد الـrealm. في الإنتاج استعد قاعدة الهوية الدائمة وفق إجراء نشرها.
 4. شغّل API في بيئة منفصلة بمتغيرات تشير إلى القاعدة والـBucket الجديدين، ثم افتح مستندًا واختبر:
    - تسجيل الدخول عبر Keycloak،
    - قائمة المستندات وصلاحية `VIEW`،
@@ -73,9 +68,42 @@ pg_restore --clean --if-exists --no-owner -d edas /backups/base.dump
 
 ### اختبار الاستعادة في CI
 
-تُشغّل مهمة **Backup and alerting scripts** مشروعَي Docker Compose مستقلين. يرفع الاختبار مستند PDF تجريبيًا عبر API، ويُنشئ النسخة باستخدام `backup.sh` بعد إيقاف كتابة التطبيق وإيقاف MinIO، ثم يتحقق من `SHA256SUMS`. يستعيد الاختبار قاعدة PostgreSQL وحجم MinIO إلى مشروع جديد، ويقارن بصمة SHA-256 للملف الأصلي بعد تنزيله ومعاينته عبر API. يعاد استخدام Keycloak التجريبي للمصادقة أثناء الاختبار.
+تُشغّل مهمة **Backup and alerting scripts** مشروعَي Docker Compose مستقلين. يرفع الاختبار ملف PDF ويُنشئ حساب موظف، ثم يتحقق من `SHA256SUMS` ويوقف الخدمات الأصلية. يستعيد PostgreSQL وMinIO وKeycloak إلى مشروع جديد ويتحقق من تسجيل الدخول بالحساب المستعاد، ومطابقة بصمة الملف، والمعاينة، وصلاحيات السماح والمنع.
 
 يُقاس زمن الاستعادة وتُراجع صلاحية النسخ الفعلية في تدريب بيئة النشر.
+
+### تشغيل التدريب محليًا على منافذ بديلة
+
+كل منفذ في التدريب قابل للتغيير، فيمكن تشغيله على جهاز تعمل فيه بيئة تطوير كاملة دون إيقافها:
+
+| المتغير | الافتراضي (CI) | الغرض |
+| --- | --- | --- |
+| `DRILL_POSTGRES_PORT` | `55433` | منفذ PostgreSQL على المضيف |
+| `DRILL_MINIO_PORT` | `9000` | منفذ MinIO على المضيف |
+| `DRILL_KEYCLOAK_PORT` | `8080` | منفذ Keycloak على المضيف |
+| `DRILL_API_PORT` | `14210` | منفذ API الاختبار على المضيف |
+
+يحوّل السكربت المنافذ إلى `DATABASE_URL` و`KEYCLOAK_ISSUER` و`MINIO_PORT` و`MINIO_PUBLIC_PORT` و`API_PUBLIC_URL` ومنافذ Compose معًا، ويضبط `KC_HOSTNAME` على منفذ Keycloak المختار حتى يطابق `iss` في الرمز المميز عنوان المصدر الذي يتحقق منه الـAPI. يفحص السكربت المنافذ الأربعة قبل البدء ويفشل برسالة واضحة إذا كان أحدها مشغولًا.
+
+```bash
+DRILL_POSTGRES_PORT=54333 DRILL_MINIO_PORT=59000 DRILL_KEYCLOAK_PORT=18080 DRILL_API_PORT=14210 \
+  DRILL_ARTIFACTS_DIR="$HOME/edas-drill" bash scripts/backup/restore-drill.sh
+```
+
+- كل تشغيل ينشئ مشروعَي Compose باسم فريد (`edas-drill-source-<pid>-<run>` و`edas-drill-target-<pid>-<run>`) بأحجام جديدة، ثم يحذفهما في النهاية؛ لذلك لا تتراكم بيانات تشغيل سابق.
+- ملف البيئة الفارغ يُنشأ داخل مجلد العمل المؤقت بدل `/dev/null`، والمسارات تُحوَّل بـ`cygpath -m` عند توفره، فيعمل السكربت من Git Bash على Windows بدون `MSYS_NO_PATHCONV`.
+- ينشئ وضع `access-create` قسم `DRILL-ACCESS` وحساب موظف جديدًا فيه، ثم مجلدَي `PUBLIC` و`PRIVATE` ووثيقة في كل منهما. يتحقق من السماح والمنع ويكتب معرّفي الوثيقتين وبصمتيهما في `access-fixture.json`.
+- بعد الاستعادة ينفّذ وضع `access-verify` الفحص نفسه على الوثيقتين المستعيدتين بالهوية نفسها، ويتأكد أن الحساب المخوّل ما زال يفتح الوثيقة المقيّدة وينزّلها ببصمة مطابقة؛ **لا تُنشأ وثائق ولا تُعدّل صلاحيات بعد الاستعادة**، والنتيجة في `access-after.json`.
+- يطبع السكربت `Restore to verified open: <n>s` من بداية الاستعادة حتى أول فتح موثّق، ويحفظ نسخًا من `MANIFEST` و`SHA256SUMS` والنسخة و`fixture.json` و`access-fixture.json` و`access-after.json` في `DRILL_ARTIFACTS_DIR`.
+
+### اختبار الحِمل المتكرر
+
+`bash scripts/backup/restore-drill.sh benchmark` يستخدم المشروع الجديد نفسه ثم يزرع `LOAD_DOCUMENTS` وثيقة قبل القياس. عدد الوثائق يُتحقق منه بدقة (`2 + documents - ⌊documents/100⌋`)؛ لأن كل تشغيل يبدأ بمشروع فارغ، ينجح التأكيد في التشغيلات المتتالية بدل أن يفشل بسبب وثائق رفعها تشغيل سابق.
+
+```bash
+LOAD_DOCUMENTS=20000 LOAD_CONCURRENCY=8 LOAD_DURATION_SECONDS=120 LOAD_REPORT="$PWD/load.json" \
+  bash scripts/backup/restore-drill.sh benchmark
+```
 
 ## المراقبة والتنبيه
 
@@ -87,12 +115,12 @@ pg_restore --clean --if-exists --no-owner -d edas /backups/base.dump
 ## القيود الحالية
 
 - لا توجد في المستودع بنية تخزين خارجي أو مفاتيح تشفير إنتاجية؛ يجب توفيرها من منصة النشر.
-- `backup.sh` و`verify.sh` شُغّلا محليًا بنجاح (2026-11-17): النسخة أنتجت `postgres.dump` و`minio-data.tar.gz` و`SHA256SUMS`، وأعاد التحقق الاستعادة إلى قاعدة `edas_verify_*` معزولة (Document=25، Folder=14، AuditEvent=944) وقرأ أرشيف MinIO، ثم حذف القاعدة المؤقتة تلقائيًا.
+- عند ضبط `KEYCLOAK_BACKUP_DB` ينسخ `backup.sh` قاعدة هوية PostgreSQL من خادم Compose نفسه. إذا كانت الهوية على خادم مُدار مستقل، أدخل نسخته واستعادته ضمن إجراء التعافي باستخدام خدمة النسخ المعتمدة لذلك الخادم.
 - الاستعادة إلى إنتاج حقيقي تتطلب موافقة صريحة وخطة صيانة معلنة.
 
 ## النسخ خارج الموقع المشفّر (0.1.1)
 
-`scripts/backup/backup.sh` ينسخ محليًا فقط. النسخة الخارجية تُنفَّذ عبر `scripts/backup/offsite.sh` بعد نجاح النسخة المحلية، ولا تُرفع أي بيانات صريحة أبدًا.
+يستدعي `scripts/backup/backup.sh` سكربت `offsite.sh` بعد نجاح النسخة المحلية عند ضبط الحاوية الخارجية. تُشفّر ملفات PostgreSQL وMinIO وKeycloak قبل رفعها.
 
 | المتغير | الغرض | الافتراضي |
 | --- | --- | --- |
@@ -103,7 +131,7 @@ pg_restore --clean --if-exists --no-owner -d edas /backups/base.dump
 | `BACKUP_ENCRYPTION_PASSPHRASE_FILE` | ملف عبارة التشفير (مفضّل) | — |
 | `BACKUP_ENCRYPTION_PASSPHRASE` | عبارة التشفير عبر البيئة (بديل) | — |
 
-- التشفير: `openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000` لكل من `postgres.dump` و`minio-data.tar.gz`، والرفع بصيغة `.enc` فقط.
+- يُشفّر `openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000` ملفات البيانات ويرفعها بصيغة `.enc`.
 - بعد الرفع يُعاد تنزيل الكائن ويُقارن `sha256` مع الملف المشفّر محليًا، ثم يُتحقق من وجود المفتاح عبر `s3api head-object`.
 - الحذف وفق سياسة الاحتفاظ يحدث **بعد** نجاح كل الرفع والتحقق فقط، ولا يحدث إطلاقًا إذا كان `BACKUP_OFFSITE_RETENTION_DAYS` فارغًا أو `0`.
 - غياب `BACKUP_OFFSITE_BUCKET` يطبع «skipping the off-site copy» ولا يدّعي نجاح النسخ الخارجي.
@@ -137,6 +165,9 @@ bash scripts/backup/verify.sh /srv/edas-backups/<timestamp>
 
 `verify.sh` يفك التشفير إلى مجلد مؤقت، يتحقق من `SHA256SUMS`، يستعيد في قاعدة `edas_verify_*` معزولة، ويحذفها عند الخروج. لا تُطبع عبارة التشفير.
 
-### حالة الجاهزية (شفافية)
+### تمرين الاستعادة من S3 وقياس التعافي
 
-التكامل والاختبارات الآلية جاهزة (`scripts/backup/offsite.test.sh`، وتشغيلها في CI على حاوية S3 وهمية محلية). لم يُتحقق بعد من **رفع واستعادة فعليين من تخزين خارجي حقيقي** لعدم توفر بيانات اعتماد؛ لذلك لا تُعد النسخ الخارجية جاهزة للإنتاج حتى يُنفَّذ تمرين استعادة واحد من الحاوية الخارجية ويُوثَّق هنا.
+- شغّل `bash scripts/backup/restore-drill.sh offsite-local` لاختبار التشفير والرفع والتنزيل والاستعادة عبر خادم MinIO مؤقت، مع Keycloak على قاعدة PostgreSQL مستقلة عن قاعدة التطبيق. يتحقق التمرين من دخول الحساب المستعاد والملفات والصلاحيات.
+- شغّل `bash scripts/backup/restore-drill.sh offsite` بعد إعداد AWS CLI وحاوية اختبار معتمدة وعبارة التشفير. يستخدم التمرين بيانات اصطناعية ومفتاحًا تحت `<prefix>/drills/<run>` ويترك النسخة في الحاوية للرجوع إليها.
+- لتنزيل نسخة مشفّرة كاملة والتحقق منها، شغّل `bash scripts/backup/offsite-restore.sh <timestamp> <new-output-directory>` باستخدام إعدادات الحاوية وعبارة التشفير نفسها. خصّص مجلد عمل مقيد الوصول للملفات المفكوكة.
+- يحسب `recovery-timing.json` عمر نقطة النسخ عند بدء الاستعادة، والزمن من بدء التنزيل حتى اكتمال فحوص الدخول والوصول. لتوثيق RPO ساعة وRTO أربع ساعات على بيئة النشر، استخدم بيانات وعبء عمل ممثلين للإنتاج، وحدّد وقت الانقطاع التجريبي وآخر كتابة مستعادة عبر قاعدة التطبيق والهوية وكائنات MinIO. أرفق نتيجة التوقيت وبصمات التحقق في سجل التشغيل.

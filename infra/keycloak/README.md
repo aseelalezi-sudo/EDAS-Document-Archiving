@@ -30,3 +30,10 @@ The API refuses to start with `NODE_ENV=production` when it detects the compose 
 (`KEYCLOAK_ADMIN_PASSWORD=admin`, `MINIO_SECRET_KEY=edas_minio_dev_pw`, a `edas_dev_pw` database
 password), a session/download secret shorter than 32 characters, or a non-HTTPS CORS origin
 (`api/src/common/config/env.validation.ts`).
+
+Provision a PostgreSQL database dedicated to Keycloak. Inject `KC_DB=postgres`, `KC_DB_URL`,
+`KC_DB_USERNAME`, and `KC_DB_PASSWORD` through the deployment and secrets store. Use Keycloak
+`start` with the production HTTPS hostname and proxy settings. Snapshot and restore the database
+before replacing Keycloak, then sign in with an existing account and verify its EDAS access.
+`KEYCLOAK_BACKUP_DB` supports a dedicated database on the same Compose PostgreSQL server.
+For a separately managed database, use its configured backup and point-in-time recovery service.

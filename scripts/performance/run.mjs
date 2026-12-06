@@ -24,7 +24,11 @@ export async function runLoad({ api, request, base, auth, employee, fixture, sha
   const original = Buffer.from(await (await request(base + previewPath, { headers: auth })).arrayBuffer());
   assert.equal(sha256(original), fixture.checksumSha256);
   const firstPage = await api("/documents?after=start&pageSize=25");
-  assert.equal(firstPage.meta.total, 2 + documents - Math.floor(documents / 100));
+  assert.equal(
+    firstPage.meta.total,
+    2 + documents - Math.floor(documents / 100),
+    "Seeded document count does not match; run the benchmark in a fresh Compose project so an earlier run cannot leave extra documents",
+  );
   const scopedPage = await api("/documents?after=start&pageSize=25", undefined, employee);
   assert(scopedPage.meta.total > 0 && scopedPage.meta.total < firstPage.meta.total);
   const deniedFolder = "20000000-0000-4000-8000-000000000033";
@@ -164,9 +168,13 @@ export async function runLoad({ api, request, base, auth, employee, fixture, sha
     operations: {},
   };
   if (process.env.LOAD_API_PID) {
-    const status = await readFile(`/proc/${process.env.LOAD_API_PID}/status`, "utf8");
-    const peak = /^VmHWM:\s+(\d+) kB$/m.exec(status);
-    if (peak) report.apiPeakRssMiB = Math.round(Number(peak[1]) / 1024);
+    try {
+      const status = await readFile(`/proc/${process.env.LOAD_API_PID}/status`, "utf8");
+      const peak = /^VmHWM:\s+(\d+) kB$/m.exec(status);
+      if (peak) report.apiPeakRssMiB = Math.round(Number(peak[1]) / 1024);
+    } catch {
+      report.apiPeakRssMiB = null;
+    }
   }
   let errors = 0;
   const minutes = new Map();

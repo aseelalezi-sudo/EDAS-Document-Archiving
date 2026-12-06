@@ -30,6 +30,8 @@ Thumbs.db
 *.pem
 *.key
 *.p12
+*.pfx
+.aws/
 secrets/
 
 # Test coverage
@@ -42,6 +44,10 @@ blob-report/
 
 # Local backups (scripts/backup/backup.sh output)
 backups/
+*.dump
+keycloak-data.tar
+minio-data.tar.gz
+access-fixture.json.password
 
 # Local-only files (deliberately not published)
 AUDIT.md

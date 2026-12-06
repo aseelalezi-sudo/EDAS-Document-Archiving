@@ -1,4 +1,4 @@
-import { useState, type ReactNode, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { lazy, Suspense, useState, type ReactNode, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Files,
@@ -25,7 +25,7 @@ import { useApp } from "../store";
 import { useDocsStore } from "../store-docs";
 import { cn, Button, Card, Badge, StatusBadge } from "../components/ui";
 import { SectionTitle, FileIcon, Progress, Timeline } from "../components/shared";
-import { UploadTrendChart } from "../components/charts";
+const UploadTrendChart = lazy(() => import("../components/charts").then((module) => ({ default: module.UploadTrendChart })));
 import { Sparkline } from "../components/dashboard-widgets";
 import { hasAccess, PENDING_TASK_STATUSES } from "../components/nav-config";
 import { uploadTrend } from "../data";
@@ -396,7 +396,9 @@ export function UserDashboard() {
               </div>
             </div>
             {hasChartData ? (
-              <UploadTrendChart data={chartData} />
+              <Suspense fallback={<div className="h-56" />}>
+                <UploadTrendChart data={chartData} />
+              </Suspense>
             ) : (
               <div className="flex h-56 items-center justify-center text-sm text-ink-400">{t("dash.noChartData")}</div>
             )}

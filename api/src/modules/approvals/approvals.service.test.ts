@@ -131,11 +131,13 @@ function buildService(actor: Actor = SUPERVISOR) {
     assert: vi.fn().mockResolvedValue(actor),
     assertDepartmentScope: vi.fn().mockResolvedValue(undefined),
     isGlobal: vi.fn().mockReturnValue(actor.role === "SYSTEM_ADMIN"),
-    documentVisibilityFilter: vi.fn().mockImplementation(async (candidate: { departmentId: string | null }) =>
-      candidate.departmentId
-        ? { OR: [{ folderId: { in: ["folder-visible"] } }, { folderId: null, departmentId: candidate.departmentId }] }
-        : undefined,
-    ),
+    documentVisibilityFilter: vi
+      .fn()
+      .mockImplementation(async (candidate: { departmentId: string | null }) =>
+        candidate.departmentId
+          ? { OR: [{ folderId: { in: ["folder-visible"] } }, { folderId: null, departmentId: candidate.departmentId }] }
+          : undefined,
+      ),
   };
   const audit = { record: vi.fn().mockResolvedValue(undefined) };
   const notifications = { pushToRole: vi.fn().mockResolvedValue(undefined), push: vi.fn().mockResolvedValue(undefined) };
@@ -264,6 +266,14 @@ describe("ApprovalsService chains", () => {
 });
 
 describe("ApprovalsService queries", () => {
+  it("honors a folder-level view denial when reading an approval", async () => {
+    const { service, access } = buildService();
+    access.assert.mockRejectedValueOnce(new ForbiddenException());
+
+    await expect(service.get(PRINCIPAL, "ap-1")).rejects.toBeInstanceOf(ForbiddenException);
+    expect(access.assert).toHaveBeenCalledWith(PRINCIPAL, "VIEW", DOCUMENT.folderId);
+  });
+
   it("maps an instance to its current step and decision trail", async () => {
     const { service, access } = buildService();
 
@@ -297,10 +307,7 @@ describe("ApprovalsService queries", () => {
         take: 10,
         where: expect.objectContaining({
           document: {
-            OR: [
-              { folderId: { in: ["folder-visible"] } },
-              { folderId: null, departmentId: "dept-fin" },
-            ],
+            OR: [{ folderId: { in: ["folder-visible"] } }, { folderId: null, departmentId: "dept-fin" }],
           },
         }),
       }),
@@ -417,7 +424,11 @@ describe("ApprovalsService submit", () => {
       expect.objectContaining({ action: "approval.submit", entityId: "doc-1", detail: expect.objectContaining({ comment: "للاطلاع" }) }),
       expect.anything(),
     );
-    expect(notifications.pushToRole).toHaveBeenCalledWith("SUPERVISOR", expect.objectContaining({ entityId: "doc-1" }));
+    expect(notifications.pushToRole).toHaveBeenCalledWith(
+      "SUPERVISOR",
+      expect.objectContaining({ id: "doc-1" }),
+      expect.objectContaining({ entityId: "doc-1" }),
+    );
     expect(view).toEqual(expect.objectContaining({ id: "ap-1", currentStep: { order: 1, role: "SUPERVISOR" } }));
   });
 
@@ -445,6 +456,15 @@ describe("ApprovalsService submit", () => {
 });
 
 describe("ApprovalsService decide", () => {
+  it("honors a folder-level approval denial before recording a decision", async () => {
+    const { service, access, prisma } = buildService();
+    access.assert.mockRejectedValueOnce(new ForbiddenException());
+
+    await expect(service.decide(PRINCIPAL, "ap-1", { decision: "APPROVED" })).rejects.toBeInstanceOf(ForbiddenException);
+    expect(access.assert).toHaveBeenCalledWith(PRINCIPAL, "APPROVE", DOCUMENT.folderId);
+    expect(prisma.approvalDecision.create).not.toHaveBeenCalled();
+  });
+
   it("reports a missing approval", async () => {
     const { service, state } = buildService();
     state.instance = null;
@@ -499,7 +519,11 @@ describe("ApprovalsService decide", () => {
       data: { instanceId: "ap-1", stepOrder: 1, decision: "APPROVED", comment: "سليم", decidedById: "user-sup" },
     });
     expect(prisma.document.update).toHaveBeenLastCalledWith({ where: { id: "doc-1" }, data: { status: "IN_REVIEW" } });
-    expect(notifications.pushToRole).toHaveBeenCalledWith("DEPT_MANAGER", expect.objectContaining({ entityId: "doc-1" }));
+    expect(notifications.pushToRole).toHaveBeenCalledWith(
+      "DEPT_MANAGER",
+      expect.objectContaining({ id: "doc-1" }),
+      expect.objectContaining({ entityId: "doc-1" }),
+    );
     expect(notifications.push).not.toHaveBeenCalled();
     expect(view.status).toBe("PENDING");
   });

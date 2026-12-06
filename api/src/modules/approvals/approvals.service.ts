@@ -116,9 +116,9 @@ export class ApprovalsService {
   }
 
   async get(principal: Principal, id: string) {
-    const actor = await this.access.resolveActor(principal);
     const instance = await this.prisma.approvalInstance.findUnique({ where: { id }, include: INSTANCE_INCLUDE });
     if (!instance) throw new NotFoundException("Approval not found");
+    const actor = await this.access.assert(principal, AclAction.VIEW, instance.document.folderId);
     await this.access.assertDepartmentScope(actor, instance.document);
     return this.toDto(instance);
   }
@@ -131,10 +131,8 @@ export class ApprovalsService {
     const where: Prisma.ApprovalInstanceWhereInput = {};
     if (query.status) where.status = query.status;
     if (query.documentId) where.documentId = query.documentId;
-    if (!this.access.isGlobal(actor)) {
-      const visibility = await this.access.documentVisibilityFilter(actor);
-      if (visibility) where.document = visibility;
-    }
+    const visibility = await this.access.documentVisibilityFilter(actor);
+    if (visibility) where.document = visibility;
 
     const [items, total] = await this.prisma.$transaction([
       this.prisma.approvalInstance.findMany({
@@ -153,10 +151,8 @@ export class ApprovalsService {
   async pending(principal: Principal) {
     const actor = await this.access.resolveActor(principal);
     const where: Prisma.ApprovalInstanceWhereInput = { status: ApprovalStatus.PENDING };
-    if (!this.access.isGlobal(actor)) {
-      const visibility = await this.access.documentVisibilityFilter(actor);
-      if (visibility) where.document = visibility;
-    }
+    const visibility = await this.access.documentVisibilityFilter(actor);
+    if (visibility) where.document = visibility;
 
     const instances = await this.prisma.approvalInstance.findMany({
       where,
@@ -225,7 +221,7 @@ export class ApprovalsService {
       return created;
     });
 
-    await this.notifications.pushToRole(chain.steps[0].role, {
+    await this.notifications.pushToRole(chain.steps[0].role, document, {
       title: "طلب اعتماد جديد",
       message: `الوثيقة ${document.docNo} بانتظار اعتمادك`,
       level: NotificationLevel.WARNING,
@@ -240,15 +236,14 @@ export class ApprovalsService {
     const seen = await this.prisma.approvalInstance.findUnique({ where: { id }, include: INSTANCE_INCLUDE });
     if (!seen) throw new NotFoundException("Approval not found");
 
-    const actor = await this.access.resolveActor(principal);
-    await this.access.assertDepartmentScope(actor, seen.document);
-
     const updated = await this.prisma.$transaction(async (tx) => {
       if (seen.chainId) await advisoryLock(tx, `edas.chain.${seen.chainId}`);
       await advisoryLock(tx, `edas.approval.${id}`);
 
       const instance = await tx.approvalInstance.findUnique({ where: { id }, include: INSTANCE_INCLUDE });
       if (!instance) throw new NotFoundException("Approval not found");
+      const actor = await this.access.assert(principal, AclAction.APPROVE, instance.document.folderId);
+      await this.access.assertDepartmentScope(actor, instance.document);
       if (instance.status !== ApprovalStatus.PENDING) throw new ConflictException(`Approval is already ${instance.status}`);
 
       const steps = instance.chain?.steps ?? [];
@@ -309,7 +304,7 @@ export class ApprovalsService {
 
     const nextStep = updated.status === ApprovalStatus.PENDING ? this.currentStep(updated) : null;
     if (nextStep) {
-      await this.notifications.pushToRole(nextStep.role, {
+      await this.notifications.pushToRole(nextStep.role, updated.document, {
         title: "طلب اعتماد جديد",
         message: `الوثيقة ${updated.document.docNo} بانتظار اعتمادك`,
         level: NotificationLevel.WARNING,

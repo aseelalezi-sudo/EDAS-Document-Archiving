@@ -47,8 +47,14 @@ done
 STAMP="$(basename "$BACKUP_DIR")"
 DEST="s3://${BUCKET}/${PREFIX%/}/${STAMP}"
 uploaded=()
+payloads=(postgres.dump minio-data.tar.gz)
+for artifact in keycloak-data.tar keycloak.dump; do
+  if [[ -f "$BACKUP_DIR/$artifact" ]]; then
+    payloads+=("$artifact")
+  fi
+done
 
-for artifact in postgres.dump minio-data.tar.gz; do
+for artifact in "${payloads[@]}"; do
   encrypted="${artifact}.enc"
   log "encrypting $artifact"
   openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 -pass "$OPENSSL_PASS" \
@@ -87,7 +93,7 @@ process.stdin.on("end", () => {
 });
 ' | while IFS=$'\t' read -r key modified; do
     relative="${key#"${PREFIX%/}/"}"
-    [[ "$relative" =~ ^[0-9]{8}T[0-9]{6}Z/(postgres\.dump\.enc|minio-data\.tar\.gz\.enc|MANIFEST|SHA256SUMS)$ ]] || continue
+    [[ "$relative" =~ ^[0-9]{8}T[0-9]{6}Z/(postgres\.dump\.enc|minio-data\.tar\.gz\.enc|keycloak-data\.tar\.enc|keycloak\.dump\.enc|MANIFEST|SHA256SUMS)$ ]] || continue
     modified_epoch="$(date -u -d "$modified" +%s 2>/dev/null || printf '%s' "$cutoff")"
     if [[ "$modified_epoch" -lt "$cutoff" ]]; then
       log "retention: deleting $key"

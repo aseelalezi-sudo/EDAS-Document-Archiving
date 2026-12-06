@@ -39,7 +39,7 @@ Always verify changes with:
 - Verify backend changes with: `cd api && npm run typecheck && npm run lint && npm test && npm audit --audit-level=high && npm run build`.
   Coverage is enforced by `api/vitest.config.mts` (thresholds 98 statements / 98 branches / 98 functions / 98 lines);
   run it with `cd api && npm run test:coverage` (the root `npm run api:test:coverage` builds `@edas/shared` first).
-  The SPA gate lives in the root `vitest.config.ts` (74 / 67 / 69 / 76); the SPA job in CI runs
+  The SPA gate lives in the root `vitest.config.ts` (91 / 81 / 88 / 93); the SPA job in CI runs
   `npm run test:coverage`, so the threshold is enforced on every push, not just locally.
 - Folder access is `Folder.scope` (`PUBLIC` / `DEPARTMENT` / `SECTION` / `PRIVATE`) intersected with
   role capabilities and folder ACLs. New folders store `ownerId` (creator) and `sectionId`; legacy

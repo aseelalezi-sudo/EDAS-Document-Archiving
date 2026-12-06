@@ -59,6 +59,14 @@ if [[ ! -f "$BACKUP/postgres.dump" ]]; then
   elif [[ -f "$BACKUP/minio-data.tar.gz" ]]; then
     cp "$BACKUP/minio-data.tar.gz" "$WORK/minio-data.tar.gz"
   fi
+  if [[ -f "$BACKUP/keycloak-data.tar.enc" ]]; then
+    openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass "$OPENSSL_PASS" \
+      -in "$BACKUP/keycloak-data.tar.enc" -out "$WORK/keycloak-data.tar"
+  fi
+  if [[ -f "$BACKUP/keycloak.dump.enc" ]]; then
+    openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass "$OPENSSL_PASS" \
+      -in "$BACKUP/keycloak.dump.enc" -out "$WORK/keycloak.dump"
+  fi
   [[ -f "$BACKUP/SHA256SUMS" ]] && cp "$BACKUP/SHA256SUMS" "$WORK/SHA256SUMS"
   ARTIFACTS="$WORK"
 fi
@@ -67,6 +75,12 @@ for required in postgres.dump minio-data.tar.gz SHA256SUMS; do
   [[ -s "$ARTIFACTS/$required" ]] || { echo "Incomplete backup: missing $required" >&2; exit 2; }
 done
 (cd "$ARTIFACTS" && sha256sum --check SHA256SUMS)
+if [[ -f "$ARTIFACTS/keycloak-data.tar" ]]; then
+  tar -tf - <"$ARTIFACTS/keycloak-data.tar" >/dev/null
+fi
+if [[ -f "$ARTIFACTS/keycloak.dump" ]]; then
+  $COMPOSE -f "$ROOT/docker-compose.yml" exec -T postgres pg_restore --list <"$ARTIFACTS/keycloak.dump" >/dev/null
+fi
 
 echo "Restoring into isolated database $VERIFY_DB"
 $COMPOSE -f "$ROOT/docker-compose.yml" exec -T postgres createdb --username "$POSTGRES_USER" "$VERIFY_DB"

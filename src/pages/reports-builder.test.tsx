@@ -630,3 +630,37 @@ describe("saving and exporting", () => {
     expect(screen.getByText("دائم")).toBeInTheDocument();
   });
 });
+
+describe("report builder - uncovered field rows", () => {
+  it("reads the remaining document fields through the table and CSV export", () => {
+    mockApp();
+    mockStore({ scopedDocs: [doc(), secondDoc] });
+    renderPage();
+
+    goToStep("الحقول");
+
+    const available = screen.getByText("الحقول المتاحة").parentElement as HTMLElement;
+    for (const extra of [
+      "التصنيف",
+      "الإدارة",
+      "المالك",
+      "الحالة",
+      "السرية",
+      "الإصدار",
+      "الحجم",
+      "تاريخ الإنشاء",
+      "آخر تعديل",
+      "نهاية الاحتفاظ",
+    ]) {
+      const button = within(available).getByRole("button", { name: new RegExp(`^${extra}`) });
+      if (button.getAttribute("aria-pressed") === "false") fireEvent.click(button);
+    }
+
+    goToStep("نوع العرض");
+    fireEvent.click(screen.getByRole("button", { name: "جدول" }));
+    goToStep("المعاينة");
+
+    expect(screen.getByRole("table")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "تصدير CSV" }).length).toBeGreaterThan(0);
+  });
+});

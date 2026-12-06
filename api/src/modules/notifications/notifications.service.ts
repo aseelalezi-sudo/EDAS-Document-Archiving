@@ -1,5 +1,5 @@
-import { Injectable, NotFoundException } from "@nestjs/common";
-import { NotificationLevel, Prisma, UserRole } from "@prisma/client";
+import { ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { AclAction, NotificationLevel, Prisma, UserRole } from "@prisma/client";
 import { AccessService } from "../../common/access/access.service";
 import type { Principal } from "../../common/auth/principal";
 import { PrismaService } from "../../common/prisma/prisma.service";
@@ -37,17 +37,30 @@ export class NotificationsService {
     });
   }
 
-  async pushToRole(role: UserRole, input: Omit<NotifyInput, "userId">): Promise<number> {
+  async pushToRole(
+    role: UserRole,
+    document: { departmentId: string | null; folderId: string | null; ownerId: string | null },
+    input: Omit<NotifyInput, "userId">,
+  ): Promise<number> {
     const users = await this.prisma.user.findMany({
       where: { role, status: "ACTIVE" },
-      select: { id: true },
+      select: { id: true, role: true, departmentId: true, sectionId: true },
     });
-    if (users.length === 0) {
-      await this.push({ ...input, userId: null });
-      return 0;
+    const recipients = [];
+    for (const user of users) {
+      if (!user.departmentId && !this.access.isGlobal(user)) continue;
+      try {
+        await this.access.assertDepartmentScope(user, document);
+      } catch (error) {
+        if (error instanceof ForbiddenException) continue;
+        throw error;
+      }
+      const permissions = await this.access.permissionsFor(user, document.folderId);
+      if (permissions.has(AclAction.VIEW) && permissions.has(AclAction.APPROVE)) recipients.push(user);
     }
+    if (recipients.length === 0) return 0;
     await this.prisma.notification.createMany({
-      data: users.map((user) => ({
+      data: recipients.map((user) => ({
         userId: user.id,
         title: input.title,
         message: input.message,
@@ -56,7 +69,7 @@ export class NotificationsService {
         entityId: input.entityId ?? null,
       })),
     });
-    return users.length;
+    return recipients.length;
   }
 
   async list(principal: Principal, query: ListNotificationsQuery) {

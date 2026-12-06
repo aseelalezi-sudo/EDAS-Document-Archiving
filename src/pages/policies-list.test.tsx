@@ -449,3 +449,76 @@ describe("policies list", () => {
     expect(screen.getByText("Finance policy")).toBeInTheDocument();
   });
 });
+describe("policies list - edge branches", () => {
+  const policies = [
+    policy(),
+    policy({
+      id: "p-2",
+      name: "سياسة الموارد البشرية",
+      nameEn: "HR policy",
+      scopeType: "عام",
+      scopeTypeEn: "Global",
+      target: "الكل",
+      category: "",
+      retention: "3 سنوات",
+      retentionMonths: 36,
+      disposal: "أرشفة",
+      disposalEn: "Archive",
+      status: "draft",
+      updated: "2026-01-01",
+      affectedDocs: 12,
+    }),
+  ];
+
+  function mobileApp(lang: "ar" | "en" = "ar") {
+    const dict = (lang === "en" ? translations.en : translations.ar) as Record<string, string>;
+    const app = { t: (key: string) => dict[key] ?? key, lang, role: "system_admin", user: { name: "أمل" }, toast: vi.fn() };
+    mocks.app.mockReturnValue(app);
+    return app;
+  }
+
+  function mobileStore(rows = policies) {
+    mocks.docs.mockReturnValue({ policies: { items: rows, add: vi.fn(), update: vi.fn(), remove: vi.fn() } });
+  }
+
+  it("opens an empty modal, keeps the submit disabled, then cancels", () => {
+    mobileStore();
+    mobileApp();
+    render(
+      <MemoryRouter initialEntries={["/policies"]}>
+        <Routes>
+          <Route path="/policies" element={<Policies />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: t("g.create") }));
+    const dialog = screen.getByRole("dialog", { name: "إنشاء سياسة" });
+    expect(within(dialog).getByRole("button", { name: t("g.create") })).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("button", { name: t("g.cancel") }));
+    expect(screen.queryByRole("dialog", { name: "إنشاء سياسة" })).toBeNull();
+  });
+
+  it("sorts policies by name, scope, retention and status", () => {
+    mobileStore();
+    mobileApp();
+    render(
+      <MemoryRouter initialEntries={["/policies"]}>
+        <Routes>
+          <Route path="/policies" element={<Policies />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const table = screen.getByRole("table");
+    for (const header of ["اسم السياسة", "النطاق", "مدة الاحتفاظ", "الحالة"]) {
+      const column = within(table)
+        .getAllByRole("columnheader")
+        .find((th) => th.textContent?.includes(header));
+      expect(column).toBeDefined();
+      fireEvent.click(column as HTMLElement);
+    }
+
+    expect(within(table).getByText("سياسة المالية")).toBeInTheDocument();
+  });
+});

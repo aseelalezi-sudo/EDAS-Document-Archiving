@@ -117,11 +117,13 @@ function buildService(actor: { id: string; departmentId: string | null; role: st
     resolveActor: vi.fn().mockResolvedValue(actor),
     assert: vi.fn().mockResolvedValue(actor),
     isGlobal: vi.fn().mockReturnValue(actor.role === "SYSTEM_ADMIN"),
-    documentVisibilityFilter: vi.fn().mockImplementation(async (candidate: { departmentId: string | null }) =>
-      candidate.departmentId
-        ? { OR: [{ folderId: { in: ["folder-visible"] } }, { folderId: null, departmentId: candidate.departmentId }] }
-        : undefined,
-    ),
+    documentVisibilityFilter: vi
+      .fn()
+      .mockImplementation(async (candidate: { departmentId: string | null }) =>
+        candidate.departmentId
+          ? { OR: [{ folderId: { in: ["folder-visible"] } }, { folderId: null, departmentId: candidate.departmentId }] }
+          : undefined,
+      ),
   };
   const audit = {
     record: vi.fn(async (input: { detail: Record<string, unknown> }) => ({
@@ -237,10 +239,7 @@ describe("RetentionService item listing", () => {
         take: 25,
         where: expect.objectContaining({
           document: {
-            OR: [
-              { folderId: { in: ["folder-visible"] } },
-              { folderId: null, departmentId: "dept-fin" },
-            ],
+            OR: [{ folderId: { in: ["folder-visible"] } }, { folderId: null, departmentId: "dept-fin" }],
           },
         }),
       }),
@@ -278,6 +277,15 @@ describe("RetentionService item listing", () => {
 });
 
 describe("RetentionService scheduling", () => {
+  it("rejects scheduling a document disposed before the lock was acquired", async () => {
+    const { service, prisma } = buildService();
+    prisma.document.findUnique.mockResolvedValueOnce(documentRow());
+    prisma.document.findUnique.mockResolvedValueOnce(documentRow({ status: "DISPOSED" }));
+
+    await expect(service.schedule(PRINCIPAL, { documentId: "doc-1", policyId: "pol-1" })).rejects.toThrow("Disposed documents");
+    expect(prisma.retentionItem.upsert).not.toHaveBeenCalled();
+  });
+
   it("reports a missing document", async () => {
     const { service } = buildService();
 
@@ -322,6 +330,7 @@ describe("RetentionService scheduling", () => {
         action: "retention.schedule",
         detail: expect.objectContaining({ policyId: "pol-1", dueAt: "2027-03-01T00:00:00.000Z" }),
       }),
+      prisma,
     );
     expect(notifications.push).toHaveBeenCalledWith(
       expect.objectContaining({ userId: "user-owner", title: "جدولة احتفاظ", level: "INFO" }),
@@ -342,6 +351,21 @@ describe("RetentionService scheduling", () => {
 });
 
 describe("RetentionService item updates", () => {
+  it("rejects moving the retention date earlier", async () => {
+    const { service, prisma } = buildService();
+
+    await expect(service.updateItem(PRINCIPAL, "item-1", { dueAt: "2020-01-01" })).rejects.toThrow("can only be extended");
+    expect(prisma.document.update).not.toHaveBeenCalled();
+  });
+
+  it("rejects extending an item executed before the lock was acquired", async () => {
+    const { service, prisma } = buildService();
+    prisma.retentionItem.findUnique.mockResolvedValueOnce(itemRow()).mockResolvedValueOnce(itemRow({ status: "executed" }));
+
+    await expect(service.updateItem(PRINCIPAL, "item-1", { dueAt: "2028-01-01" })).rejects.toThrow("no longer scheduled");
+    expect(prisma.document.update).not.toHaveBeenCalled();
+  });
+
   it("reports a missing item", async () => {
     const { service } = buildService();
 
@@ -379,6 +403,7 @@ describe("RetentionService item updates", () => {
         action: "retention.extend",
         detail: expect.objectContaining({ retentionItemId: "item-1" }),
       }),
+      prisma,
     );
     expect(updated.dueAt).toEqual(new Date("2027-05-01"));
   });
@@ -446,39 +471,35 @@ describe("RetentionService execution guards", () => {
   it("folds the recorded storage errors into the certificate read-back", async () => {
     const { service, prisma } = buildService();
     prisma.auditEvent.findFirst
-      .mockResolvedValueOnce(
-        {
-          id: "evt-1",
-          ts: new Date("2026-02-01T10:00:00.000Z"),
-          hash: "h",
-          actorId: "user-mgr",
-          actorName: "سارة",
-          detail: {
-            retentionItemId: "item-1",
-            note: null,
-            destruction: {
-              policyName: "إتلاف بعد خمس سنوات",
-              retentionMonths: 60,
-              legalBasis: null,
-              dueAt: "2026-01-15T00:00:00.000Z",
-              files: [],
-              fileCount: 0,
-              totalBytes: 0,
-              storageErrors: 0,
-            },
+      .mockResolvedValueOnce({
+        id: "evt-1",
+        ts: new Date("2026-02-01T10:00:00.000Z"),
+        hash: "h",
+        actorId: "user-mgr",
+        actorName: "سارة",
+        detail: {
+          retentionItemId: "item-1",
+          note: null,
+          destruction: {
+            policyName: "إتلاف بعد خمس سنوات",
+            retentionMonths: 60,
+            legalBasis: null,
+            dueAt: "2026-01-15T00:00:00.000Z",
+            files: [],
+            fileCount: 0,
+            totalBytes: 0,
+            storageErrors: 0,
           },
         },
-      )
-      .mockResolvedValueOnce(
-        {
-          id: "evt-2",
-          ts: new Date(),
-          hash: "h2",
-          actorId: null,
-          actorName: null,
-          detail: { retentionItemId: "item-1", storageErrors: 3 },
-        },
-      );
+      })
+      .mockResolvedValueOnce({
+        id: "evt-2",
+        ts: new Date(),
+        hash: "h2",
+        actorId: null,
+        actorName: null,
+        detail: { retentionItemId: "item-1", storageErrors: 3 },
+      });
 
     const certificate = await service.certificate(PRINCIPAL, "item-1");
 

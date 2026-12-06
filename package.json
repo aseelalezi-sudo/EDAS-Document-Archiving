@@ -16,6 +16,7 @@
     "test:coverage": "vitest run --coverage",
     "test:browser": "playwright test",
     "check:secrets": "node scripts/check-secrets.mjs",
+    "audit:screens": "node scripts/audit-screens.mjs",
     "format": "prettier --write \"src/**/*.{ts,tsx,css}\" \"packages/**/*.ts\" \"e2e/**/*.ts\" playwright.config.ts",
     "format:check": "prettier --check \"src/**/*.{ts,tsx,css}\" \"packages/**/*.ts\" \"e2e/**/*.ts\" playwright.config.ts",
     "api:install": "npm --prefix api install",
