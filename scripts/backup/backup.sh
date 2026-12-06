@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# Creates a consistent local EDAS backup: PostgreSQL dump + MinIO object data + checksums.
-# The script never stops a running stack and never deletes a backup older than RETENTION_DAYS.
 set -euo pipefail
+umask 077
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 OUT="${BACKUP_DIR:-$ROOT/backups}/$STAMP"
 RETENTION_DAYS="${RETENTION_DAYS:-30}"
@@ -11,7 +10,40 @@ POSTGRES_DB="${POSTGRES_DB:-edas}"
 POSTGRES_USER="${POSTGRES_USER:-edas}"
 COMPOSE="${COMPOSE:-docker compose}"
 
-mkdir -p "$OUT"
+mkdir -p "$(dirname "$OUT")"
+mkdir "$OUT"
+
+running="$($COMPOSE -f "$ROOT/docker-compose.yml" ps --status running --services)"
+restart_services=()
+resume_services() {
+  if (( ${#restart_services[@]} )); then
+    $COMPOSE -f "$ROOT/docker-compose.yml" start "${restart_services[@]}" || return
+    restart_services=()
+  fi
+}
+trap resume_services EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+for service in api keycloak minio; do
+  if [[ $'\n'"$running"$'\n' == *$'\n'"$service"$'\n'* ]]; then
+    restart_services+=("$service")
+    $COMPOSE -f "$ROOT/docker-compose.yml" stop "$service"
+  fi
+done
+
+snapshot_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+if [[ -n "${KEYCLOAK_BACKUP_DB:-}" ]]; then
+  identity_artifact=keycloak.dump
+  $COMPOSE -f "$ROOT/docker-compose.yml" exec -T postgres \
+    pg_dump --format=custom --no-owner --no-privileges --username "$POSTGRES_USER" "$KEYCLOAK_BACKUP_DB" >"$OUT/$identity_artifact"
+else
+  identity_artifact=keycloak-data.tar
+  keycloak="$($COMPOSE -f "$ROOT/docker-compose.yml" ps -aq keycloak)"
+  [[ -n "$keycloak" ]] || { echo "Keycloak container is missing" >&2; exit 1; }
+  MSYS_NO_PATHCONV=1 docker cp "$keycloak:/opt/keycloak/data/h2" - >"$OUT/$identity_artifact"
+  tar -tf - <"$OUT/$identity_artifact" >/dev/null
+fi
 
 echo "Backing up PostgreSQL to $OUT/postgres.dump"
 $COMPOSE -f "$ROOT/docker-compose.yml" exec -T postgres \
@@ -38,13 +70,17 @@ docker run --rm \
 echo "Writing manifest"
 (
   cd "$OUT"
-  sha256sum postgres.dump minio-data.tar.gz >SHA256SUMS
+  sha256sum postgres.dump minio-data.tar.gz "$identity_artifact" >SHA256SUMS
   {
     echo "created_at=$STAMP"
+    echo "snapshot_at=$snapshot_at"
+    echo "identity_artifact=$identity_artifact"
     echo "database=$POSTGRES_DB"
     echo "compose_project=$($COMPOSE -f "$ROOT/docker-compose.yml" config --format json | node -e 'let s="";process.stdin.on("data",(c)=>s+=c);process.stdin.on("end",()=>process.stdout.write(JSON.parse(s).name||"edas"))')"
   } >MANIFEST
 )
+
+resume_services
 
 if [[ -n "${BACKUP_OFFSITE_BUCKET:-}" ]]; then
   BACKUP_DIR="$OUT" bash "$ROOT/scripts/backup/offsite.sh"

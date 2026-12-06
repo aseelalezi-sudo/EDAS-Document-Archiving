@@ -32,6 +32,7 @@ jobs:
       - run: npm run lint
       - run: npm run format:check
       - run: npm run check:secrets
+      - run: npm run audit:screens
       - run: npm run test:coverage
       - run: npm run build
 
@@ -118,6 +119,8 @@ jobs:
           sh -n infra/monitoring/alertmanager-entrypoint.sh
       - name: Off-site backup self-test (local fake S3)
         run: bash scripts/backup/offsite.test.sh
+      - name: PostgreSQL point-in-time recovery
+        run: bash scripts/backup/pitr.test.sh
       - name: Render and validate the Alertmanager webhook config
         run: |
           mkdir -p "$RUNNER_TEMP/am"
@@ -137,8 +140,8 @@ jobs:
       - run: npm ci --prefix api
       - run: npm --prefix api run prisma:generate
       - run: npm run api:build
-      - name: Restore PostgreSQL and MinIO and open the recovered document
-        run: bash scripts/backup/restore-drill.sh
+      - name: Restore PostgreSQL, MinIO and Keycloak from encrypted S3 storage
+        run: bash scripts/backup/restore-drill.sh offsite-local
 
   browser:
     name: Browser smoke

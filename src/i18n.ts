@@ -76,6 +76,7 @@ export const translations: Record<Lang, Record<string, string>> = {
     // Auth
     "auth.login": "تسجيل الدخول",
     "auth.logout": "تسجيل الخروج",
+    "auth.logoutFailed": "تعذّر تسجيل الخروج. حاول مرة أخرى.",
     "auth.username": "اسم المستخدم أو البريد الإلكتروني",
     "auth.password": "كلمة المرور",
     "auth.remember": "تذكرني",
@@ -513,6 +514,7 @@ export const translations: Record<Lang, Record<string, string>> = {
 
     "auth.login": "Sign in",
     "auth.logout": "Sign out",
+    "auth.logoutFailed": "Could not sign out. Try again.",
     "auth.username": "Username or email",
     "auth.password": "Password",
     "auth.remember": "Remember me",

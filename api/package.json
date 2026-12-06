@@ -78,11 +78,14 @@
   "overrides": {
     "body-parser": "^2.4.0",
     "fast-uri": "^3.1.9",
-    "glob": "^14.0.4",
+    "glob": {
+      ".": "^14.0.4",
+      "minimatch": "^11.0.10"
+    },
     "deepmerge-ts": "^8.0.2",
     "effect": "^3.22.5",
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "^11.0.8"
+      "minimatch": "^11.0.10"
     }
   }
 }

@@ -165,9 +165,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     window.location.assign(beginLogin(returnTo));
   };
   const logout = async () => {
-    const url = await endSession();
-    setUser(null);
-    if (url) window.location.assign(url);
+    try {
+      const url = await endSession();
+      setUser(null);
+      if (url) window.location.assign(url);
+    } catch {
+      toast({ type: "error", title: t("auth.logoutFailed") });
+    }
   };
   const toggleTheme = () => setTheme((p) => (p === "light" ? "dark" : "light"));
 

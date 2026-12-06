@@ -231,24 +231,34 @@ export class RetentionService {
       throw new BadRequestException("Retention policy does not apply to this department");
     }
 
-    const dueAt = document.retentionEnd ?? this.addMonths(document.createdAt, policy.retentionMonths);
+    const item = await this.prisma.$transaction(async (tx) => {
+      await advisoryLock(tx, documentHoldLock(document.id));
+      const current = await tx.document.findUnique({ where: { id: document.id } });
+      if (!current) throw new NotFoundException("Document not found");
+      if (current.status === DocumentStatus.DISPOSED) throw new ConflictException("Disposed documents cannot be scheduled for retention");
+      const policyDueAt = this.addMonths(current.createdAt, policy.retentionMonths);
+      const dueAt = current.retentionEnd && current.retentionEnd > policyDueAt ? current.retentionEnd : policyDueAt;
+      const scheduled = await tx.retentionItem.upsert({
+        where: { documentId_policyId: { documentId: document.id, policyId: policy.id } },
+        update: { dueAt, action: policy.action, status: "scheduled", executedAt: null },
+        create: { documentId: document.id, policyId: policy.id, dueAt, action: policy.action },
+        include: ITEM_INCLUDE,
+      });
 
-    const item = await this.prisma.retentionItem.upsert({
-      where: { documentId_policyId: { documentId: document.id, policyId: policy.id } },
-      update: { dueAt, action: policy.action, status: "scheduled", executedAt: null },
-      create: { documentId: document.id, policyId: policy.id, dueAt, action: policy.action },
-      include: ITEM_INCLUDE,
-    });
+      await tx.document.update({ where: { id: document.id }, data: { retentionEnd: dueAt } });
 
-    await this.prisma.document.update({ where: { id: document.id }, data: { retentionEnd: dueAt } });
-
-    await this.audit.record({
-      action: "retention.schedule",
-      entityType: "Document",
-      entityId: document.id,
-      actorId: actor.id || null,
-      departmentId: document.departmentId,
-      detail: { policyId: policy.id, dueAt: dueAt.toISOString(), action: policy.action },
+      await this.audit.record(
+        {
+          action: "retention.schedule",
+          entityType: "Document",
+          entityId: document.id,
+          actorId: actor.id || null,
+          departmentId: document.departmentId,
+          detail: { policyId: policy.id, dueAt: dueAt.toISOString(), action: policy.action },
+        },
+        tx,
+      );
+      return scheduled;
     });
 
     if (document.ownerId) {
@@ -276,18 +286,25 @@ export class RetentionService {
     const dueAt = new Date(dto.dueAt);
     if (Number.isNaN(dueAt.getTime())) throw new BadRequestException("Invalid due date");
 
-    const [, updated] = await this.prisma.$transaction([
-      this.prisma.document.update({ where: { id: item.documentId }, data: { retentionEnd: dueAt } }),
-      this.prisma.retentionItem.update({ where: { id }, data: { dueAt }, include: ITEM_INCLUDE }),
-    ]);
-
-    await this.audit.record({
-      action: "retention.extend",
-      entityType: "Document",
-      entityId: item.documentId,
-      actorId: actor.id || null,
-      departmentId: item.document.departmentId,
-      detail: { retentionItemId: id, previousDueAt: item.dueAt, dueAt },
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await advisoryLock(tx, documentHoldLock(item.documentId));
+      const current = await tx.retentionItem.findUnique({ where: { id } });
+      if (!current || current.status === "executed") throw new ConflictException("Retention item is no longer scheduled");
+      if (dueAt < current.dueAt) throw new BadRequestException("Retention deadline can only be extended");
+      await tx.document.update({ where: { id: item.documentId }, data: { retentionEnd: dueAt } });
+      const changed = await tx.retentionItem.update({ where: { id }, data: { dueAt }, include: ITEM_INCLUDE });
+      await this.audit.record(
+        {
+          action: "retention.extend",
+          entityType: "Document",
+          entityId: item.documentId,
+          actorId: actor.id || null,
+          departmentId: item.document.departmentId,
+          detail: { retentionItemId: id, previousDueAt: current.dueAt, dueAt },
+        },
+        tx,
+      );
+      return changed;
     });
 
     return (await this.withHoldFlags([updated]))[0];
@@ -302,18 +319,24 @@ export class RetentionService {
 
     if (item.status === "executed") throw new ConflictException("Retention item already executed");
 
-    const action = dto.action ?? item.action;
-    const destroying = action === RetentionAction.DESTROY;
     const executedAt = new Date();
 
-    const { document, event, plan } = await this.prisma.$transaction(async (tx) => {
+    const { document, event, plan, action, destroying } = await this.prisma.$transaction(async (tx) => {
       await advisoryLock(tx, documentHoldLock(item.documentId));
+      const current = await tx.retentionItem.findUnique({ where: { id }, include: ITEM_INCLUDE });
+      if (!current || current.status === "executed") throw new ConflictException("Retention item is no longer scheduled");
+      if (current.document.status === DocumentStatus.DISPOSED) throw new ConflictException("Document has already been disposed");
+      const action = dto.action ?? current.action;
+      const destroying = action === RetentionAction.DESTROY;
 
       if (destroying) {
         const activeHolds = await tx.legalHoldDocument.count({
           where: { documentId: item.documentId, hold: { status: "ACTIVE" } },
         });
         if (activeHolds > 0) throw new ConflictException("Document is under legal hold");
+        if (current.dueAt > executedAt || (current.document.retentionEnd && current.document.retentionEnd > executedAt)) {
+          throw new ConflictException("Retention period has not ended");
+        }
       }
 
       const claimed = await tx.retentionItem.updateMany({
@@ -348,13 +371,13 @@ export class RetentionService {
             action,
             policyId: item.policyId,
             note: dto.note ?? null,
-            ...(destructionPlan ? { destruction: this.destructionAuditDetail(item, destructionPlan) } : {}),
+            ...(destructionPlan ? { destruction: this.destructionAuditDetail(current, destructionPlan) } : {}),
           },
         },
         tx,
       );
 
-      return { document: updatedDocument, event: auditEvent, plan: destructionPlan };
+      return { document: updatedDocument, event: auditEvent, plan: destructionPlan, action, destroying };
     });
 
     const failedKeys = plan ? await removeCurrentObjects(this.storage, plan.storageKeys) : [];

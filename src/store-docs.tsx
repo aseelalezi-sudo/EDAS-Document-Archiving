@@ -380,10 +380,7 @@ function DocumentStore({ children }: { children: ReactNode }) {
         } else {
           setAclFailed(tree.items.map((folder) => folder.id));
         }
-        const activeHoldDocs = new Set(
-          holdsPage.items.filter((hold) => hold.status === "ACTIVE").flatMap((hold) => hold.documents.map((doc) => doc.id)),
-        );
-        setRetention(retentionPage.items.map((item) => ({ ...mapRetentionItem(item), onHold: activeHoldDocs.has(item.documentId) })));
+        setRetention(retentionPage.items.map(mapRetentionItem));
         setHolds(holdsPage.items.map(mapHold));
         if (usersPage) setApiUsers(usersPage.items.map((user) => ({ id: user.id, name: user.name })));
         if (usersPage) setUsersStore(usersPage.items.map(mapUser));
@@ -1406,10 +1403,7 @@ function DocumentStore({ children }: { children: ReactNode }) {
       loadDocumentWindows((after) => docsApi.listDocumentWindow(after, PAGE_SIZE), docsPagesRef.current),
       domainApi.holds(),
     ]);
-    const activeHoldDocs = new Set(
-      holdsPage.items.filter((hold) => hold.status === "ACTIVE").flatMap((hold) => hold.documents.map((doc) => doc.id)),
-    );
-    setRetention(retentionPage.items.map((item) => ({ ...mapRetentionItem(item), onHold: activeHoldDocs.has(item.documentId) })));
+    setRetention(retentionPage.items.map(mapRetentionItem));
     setHolds(holdsPage.items.map(mapHold));
     const remoteDocs = docsPage.items.map(mapDocument);
     setDocs((prev) =>

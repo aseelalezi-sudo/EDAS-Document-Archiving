@@ -102,6 +102,16 @@ describe("clearSession", () => {
 });
 
 describe("endSession", () => {
+  it("clears demo state without sending a logout request", async () => {
+    localStorage.setItem("edas.v1.user", "{}");
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(endSession(false)).resolves.toBeNull();
+    expect(localStorage.getItem("edas.v1.user")).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("clears local state and returns the provider logout url", async () => {
     localStorage.setItem("edas.v1.user", "{}");
     const fetchMock = vi
@@ -117,11 +127,11 @@ describe("endSession", () => {
     expect(fetchMock.mock.calls[0][0]).toBe("http://api.test/api/v1/auth/logout");
   });
 
-  it("still clears local state when the API is unreachable", async () => {
+  it("preserves local state and reports failure when the API is unreachable", async () => {
     localStorage.setItem("edas.v1.user", "{}");
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
 
-    await expect(endSession()).resolves.toBeNull();
-    expect(localStorage.getItem("edas.v1.user")).toBeNull();
+    await expect(endSession()).rejects.toThrow("offline");
+    expect(localStorage.getItem("edas.v1.user")).toBe("{}");
   });
 });

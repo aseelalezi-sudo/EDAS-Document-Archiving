@@ -661,6 +661,13 @@ try {
   Assert ($released.status -eq 'RELEASED') 'hold should be released'
   Log "legal-hold.release: status=$($released.status)"
 
+  $early = Invoke-WebRequest -Method Post -Uri "$base/retention/items/$($destroyItem.id)/execute" -Headers (AuthHeader $adminTok) -ContentType 'application/json' -Body '{}' -SkipHttpErrorCheck
+  Assert ([int]$early.StatusCode -eq 409 -and ($early.Content | ConvertFrom-Json).error.message -eq 'Retention period has not ended') 'future retention deadline should prevent destruction'
+  @'
+UPDATE "RetentionItem" SET "dueAt" = now() - interval '1 day' WHERE id = :'item';
+UPDATE "Document" SET "retentionEnd" = now() - interval '1 day' WHERE id = :'document';
+'@ | docker exec -i $pgName psql -U edas -d edas -v ON_ERROR_STOP=1 -v "item=$($destroyItem.id)" -v "document=$($doc2.id)" *> $null
+  Assert ($LASTEXITCODE -eq 0) 'set elapsed retention dates in the isolated test database'
   $destroyed = (Invoke-RestMethod -Method Post -Uri "$base/retention/items/$($destroyItem.id)/execute" -Headers (AuthHeader $adminTok) -ContentType 'application/json' -Body '{}').data
   Assert ($destroyed.document.status -eq 'DISPOSED') 'document should be DISPOSED'
   Log "retention.destroy: document=$($destroyed.document.status)"

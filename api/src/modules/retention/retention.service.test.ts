@@ -107,11 +107,13 @@ function buildService() {
     assert: vi.fn().mockResolvedValue({ id: "user-1", departmentId: null, role: "ARCHIVIST" }),
     resolveActor: vi.fn().mockResolvedValue({ id: "user-1", departmentId: null, role: "ARCHIVIST" }),
     isGlobal: vi.fn().mockReturnValue(true),
-    documentVisibilityFilter: vi.fn().mockImplementation(async (candidate: { departmentId: string | null }) =>
-      candidate.departmentId
-        ? { OR: [{ folderId: { in: ["folder-visible"] } }, { folderId: null, departmentId: candidate.departmentId }] }
-        : undefined,
-    ),
+    documentVisibilityFilter: vi
+      .fn()
+      .mockImplementation(async (candidate: { departmentId: string | null }) =>
+        candidate.departmentId
+          ? { OR: [{ folderId: { in: ["folder-visible"] } }, { folderId: null, departmentId: candidate.departmentId }] }
+          : undefined,
+      ),
   };
   const audit = {
     record: vi.fn(async (input: { actorId: string | null; actorName: string | null; detail: unknown }) => ({
@@ -211,7 +213,12 @@ describe("RetentionService disposal", () => {
     const certificate = await service.certificate({ sub: "user-1", username: "sara", roles: [] } as never, "item-1");
 
     expect(prisma.auditEvent.findFirst).toHaveBeenCalledWith({
-      where: { entityType: "Document", entityId: "doc-1", action: "retention.destroy", detail: { path: ["retentionItemId"], equals: "item-1" } },
+      where: {
+        entityType: "Document",
+        entityId: "doc-1",
+        action: "retention.destroy",
+        detail: { path: ["retentionItemId"], equals: "item-1" },
+      },
       orderBy: { seq: "desc" },
     });
     expect(certificate.storageCleanup).toBe("unverified");
@@ -420,7 +427,7 @@ describe("RetentionService scheduling and item updates", () => {
     expect(prisma.retentionItem.upsert).toHaveBeenCalledWith(
       expect.objectContaining({ where: { documentId_policyId: { documentId: "doc-1", policyId: "pol-1" } } }),
     );
-    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ action: "retention.schedule", actorId: null }));
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ action: "retention.schedule", actorId: null }), prisma);
     expect(notifications.push).not.toHaveBeenCalled();
     expect(scheduled).toMatchObject({ id: "item-1", onHold: false });
   });
@@ -434,7 +441,7 @@ describe("RetentionService scheduling and item updates", () => {
       where: { id: "doc-1" },
       data: { retentionEnd: new Date("2026-05-01T00:00:00.000Z") },
     });
-    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ action: "retention.extend", actorId: null }));
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ action: "retention.extend", actorId: null }), prisma);
     expect(extended).toMatchObject({ id: "item-1", onHold: false });
   });
 });
@@ -499,13 +506,43 @@ describe("RetentionService execution edges", () => {
 
   it("certifies from the original row when the item vanished after the decision", async () => {
     const { service, prisma } = edgeService();
-    prisma.retentionItem.findUnique.mockResolvedValueOnce(item).mockResolvedValueOnce(null);
+    prisma.retentionItem.findUnique.mockResolvedValueOnce(item).mockResolvedValueOnce(item).mockResolvedValueOnce(null);
     prisma.documentVersion.findMany.mockResolvedValueOnce([{ ...ownVersion, createdBy: null }]).mockResolvedValueOnce([]);
 
     const result = await service.execute({ sub: "u-1" } as never, "item-1", { action: "DESTROY", note: "إتلاف" });
 
     expect(result.certificate).toMatchObject({ fileCount: 1, note: "إتلاف", files: [expect.objectContaining({ uploadedBy: null })] });
     expect(result.item).toMatchObject({ id: "item-1" });
+  });
+
+  it("rejects destruction if the retention date changed before the transaction acquired the document lock", async () => {
+    const { service, prisma, storage } = edgeService();
+    const future = new Date(Date.now() + 86_400_000);
+    prisma.retentionItem.findUnique.mockResolvedValueOnce(item).mockResolvedValueOnce({ ...item, dueAt: future });
+
+    await expect(service.execute({ sub: "u-1" } as never, "item-1", { action: "DESTROY" })).rejects.toThrow(
+      "Retention period has not ended",
+    );
+    expect(prisma.documentVersion.deleteMany).not.toHaveBeenCalled();
+    expect(storage.remove).not.toHaveBeenCalled();
+  });
+
+  it("honors a later retention deadline on the document", async () => {
+    const { service, prisma } = edgeService({
+      itemRow: { ...item, document: { ...item.document, retentionEnd: new Date(Date.now() + 86_400_000) } },
+    });
+
+    await expect(service.execute({ sub: "u-1" } as never, "item-1", { action: "DESTROY" })).rejects.toThrow(
+      "Retention period has not ended",
+    );
+    expect(prisma.documentVersion.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("will not transition a disposed document through another policy", async () => {
+    const { service, prisma } = edgeService({ itemRow: { ...item, document: { ...item.document, status: "DISPOSED" } } });
+
+    await expect(service.execute({ sub: "u-1" } as never, "item-1", { action: "ARCHIVE" })).rejects.toThrow("already been disposed");
+    expect(prisma.retentionItem.updateMany).not.toHaveBeenCalled();
   });
 
   it("refuses to execute an item of another department", async () => {

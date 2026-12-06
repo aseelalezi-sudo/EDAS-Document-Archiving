@@ -36,12 +36,12 @@ export function clearSession(): void {
   clearUserPersistedState();
 }
 
-export async function endSession(): Promise<string | null> {
-  clearUserPersistedState();
-  try {
-    const { logoutUrl } = await apiRequest<{ logoutUrl: string }>("/auth/logout", { method: "POST", body: {} });
-    return logoutUrl ?? null;
-  } catch {
+export async function endSession(apiMode = config.useApi): Promise<string | null> {
+  if (!apiMode) {
+    clearUserPersistedState();
     return null;
   }
+  const { logoutUrl } = await apiRequest<{ logoutUrl: string }>("/auth/logout", { method: "POST", body: {} });
+  clearUserPersistedState();
+  return logoutUrl ?? null;
 }

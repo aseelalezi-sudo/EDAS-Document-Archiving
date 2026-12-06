@@ -93,8 +93,9 @@ OUT="$BACKUP_PARENT/20260101T000000Z"
 mkdir -p "$OUT"
 printf 'database-bytes' >"$OUT/postgres.dump"
 printf 'minio-bytes' >"$OUT/minio-data.tar.gz"
-(cd "$OUT" && sha256sum postgres.dump minio-data.tar.gz >SHA256SUMS)
-printf 'created_at=20260101\n' >"$OUT/MANIFEST"
+printf 'identity-data' >"$OUT/keycloak-data.tar"
+(cd "$OUT" && sha256sum postgres.dump minio-data.tar.gz keycloak-data.tar >SHA256SUMS)
+printf 'created_at=20260101T000000Z\nidentity_artifact=keycloak-data.tar\n' >"$OUT/MANIFEST"
 
 run() {
   env PATH="$BIN:$PATH" FAKE_S3_ROOT="$S3" "$@"
@@ -132,6 +133,7 @@ run BACKUP_DIR="$OUT" BACKUP_OFFSITE_BUCKET=offsite BACKUP_OFFSITE_PREFIX=edas \
 DEST="$S3/offsite/edas/20260101T000000Z"
 [[ -f "$DEST/postgres.dump.enc" ]] || fail "postgres ciphertext missing"
 [[ -f "$DEST/minio-data.tar.gz.enc" ]] || fail "minio ciphertext missing"
+[[ -f "$DEST/keycloak-data.tar.enc" ]] || fail "keycloak ciphertext missing"
 [[ ! -f "$DEST/postgres.dump" ]] || fail "plaintext database dump uploaded"
 [[ ! -f "$S3/offsite/edas/20200101T000000Z/postgres.dump.enc" ]] || fail "expired backup was not pruned"
 [[ -f "$S3/offsite/edas/20260101T000000Z/SHA256SUMS" ]] || fail "checksums not uploaded"
@@ -140,6 +142,14 @@ echo "4) encrypted payload round-trips"
 openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass pass:test-passphrase \
   -in "$DEST/postgres.dump.enc" -out "$TMP/restored.dump"
 cmp "$OUT/postgres.dump" "$TMP/restored.dump" || fail "decrypted database dump differs"
+run BACKUP_OFFSITE_BUCKET=offsite BACKUP_ENCRYPTION_PASSPHRASE=test-passphrase \
+  bash "$ROOT/scripts/backup/offsite-restore.sh" 20260101T000000Z "$TMP/restored"
+cmp "$OUT/keycloak-data.tar" "$TMP/restored/keycloak-data.tar" || fail "restored identity differs"
+if run BACKUP_OFFSITE_BUCKET=offsite BACKUP_ENCRYPTION_PASSPHRASE=wrong-passphrase \
+  bash "$ROOT/scripts/backup/offsite-restore.sh" 20260101T000000Z "$TMP/wrong-key" >"$TMP/wrong.log" 2>&1; then
+  fail "restore accepted an incorrect passphrase"
+fi
+[[ ! -e "$TMP/wrong-key" ]] || fail "unsuccessful recovery left partial output"
 
 echo "5) unset retention keeps old backups"
 touch -d "2020-01-01T00:00:00Z" "$S3/offsite/edas/20200101T000000Z/postgres.dump.enc"

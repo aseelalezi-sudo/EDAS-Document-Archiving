@@ -4,6 +4,14 @@ All notable changes to EDAS are recorded here. The project follows [Semantic Ver
 
 ## [Unreleased]
 
+### Changed
+
+- The dashboard chart engine (Recharts) is loaded lazily: `dashboard-user.tsx` resolves `components/charts` through a `Suspense` boundary, and the `vendor-charts` manual chunk was removed so Recharts is no longer a modulepreload of the login shell.
+- New browser guard `e2e/browser/chunking.spec.ts` fails when `index.html` preloads a chart/pdf/office chunk, when the login route transfers a script above 180 kB gzip, or when the chart engine loads before the dashboard.
+- SPA coverage gate raised from 74/67/69/76 to 91/81/88/93 (measured 92.36 / 82.48 / 89.01 / 94.42) so the enforced minimum tracks the real suite; added edge-branch tests for `admin-security` (95.45%), `policies-list` (94.48%) and `reports-builder` (96.37%).
+- `docs/performance.md` documents the p95 budget: a pinned local baseline (69 / 43 / 52 / 77 / 327 / 959 / 987 ms across the seven operations measured at 20,000 documents) with 2-3x alert thresholds, and an explicit open slot for the million-document GitHub run instead of unsupported numbers.
+- Added `scripts/audit-screens.mjs` (`npm run audit:screens`, run in CI): refuses diagnostic suppressions and `any` under `src/pages`, requires the `ar`/`en` dictionaries to stay key-parallel, and warns on buttons that only raise a toast. Verified against a mutated copy.
+
 ## [0.1.1] - 2026-11-21
 
 Fixes and operational readiness only; no structural changes. `M1`, `L2` and `L3` are deferred to `0.2.0`.

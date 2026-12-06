@@ -214,6 +214,7 @@ function retentionDto(): RetentionItemDto {
     policyId: "p-1",
     dueAt: "2027-01-01T00:00:00Z",
     action: "REVIEW",
+    onHold: true,
     status: "pending",
     executedAt: null,
     createdAt: "2026-01-01T00:00:00Z",
@@ -627,6 +628,14 @@ describe("documents store boot over the API", () => {
       routing: '{"mode":"strict"}',
     });
     expect(result.current.docs.systemSettings.emptySetting).toBeUndefined();
+  });
+
+  it("keeps a server-reported hold when the hold is absent from the first page", async () => {
+    mocks.domain.holds.mockResolvedValue({ items: [], meta: { page: 1, pageSize: 100, total: 101 } });
+
+    const { result } = await booted();
+
+    expect(result.current.docs.retention[0]).toMatchObject({ id: "ret-1", onHold: true });
   });
 
   it("flags the folders whose ACL snapshot could not be fetched", async () => {
