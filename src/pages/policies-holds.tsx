@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Clock, Gavel, Scale, Check, AlertTriangle, Eye, Archive, Lock, Activity, Unlock, User as UserIcon, Calendar } from "lucide-react";
 import { useApp } from "../store";
@@ -6,9 +6,13 @@ import { cn, Button, Card, Badge, Field, Input, Textarea, Tabs, Modal, EmptyStat
 import { PageHeader, ExportMenu, Timeline, FileIcon, FolderIcon } from "../components/shared";
 import { useDocsStore } from "../store-docs";
 import type { LegalHold } from "../types";
+import { domainApi } from "../lib/domain-api";
+import { mapHold } from "../lib/api-mappers";
+import { PolicyPagination } from "./policies-pagination";
+import { usePolicyPage } from "./use-policy-page";
 
 export function LegalHolds() {
-  const { t, lang, toast, user } = useApp();
+  const { t, lang, toast, user, apiMode } = useApp();
   const L = (ar: string, en: string) => (lang === "en" ? en : ar);
   const navigate = useNavigate();
   const [tab, setTab] = useState("active");
@@ -18,7 +22,12 @@ export function LegalHolds() {
   const [form, setForm] = useState({ reason: "", caseRef: "" });
   const [targetDocs, setTargetDocs] = useState<string[]>([]);
   const { holds: holdsStore, docs, scopedDocs, folders: allFolders, addHold, releaseHold, getChildrenIds, docsReady } = useDocsStore();
-  const list = holdsStore.items as LegalHold[];
+  const loadHolds = useCallback(
+    (page: number, pageSize: number) => domainApi.holds({ page, pageSize, status: tab === "active" ? "ACTIVE" : "RELEASED" }),
+    [tab],
+  );
+  const remoteHolds = usePolicyPage(apiMode, tab, loadHolds, holdsStore.items);
+  const list = apiMode ? (remoteHolds.data?.items.map(mapHold) ?? []) : holdsStore.items;
   const filtered = list.filter((hold) => (tab === "active" ? hold.status === "active" : hold.status === "released"));
   const monthPrefix = new Date().toISOString().slice(0, 7);
 
@@ -133,17 +142,18 @@ export function LegalHolds() {
       />
 
       <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
-        {stats.map((s) => (
-          <Card key={s.label} className="flex items-center gap-3">
-            <span className={cn("flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br text-white shadow-md", s.color)}>
-              <s.icon className="h-5 w-5" />
-            </span>
-            <div>
-              <p className="text-2xl font-extrabold text-ink-900 dark:text-white">{s.value}</p>
-              <p className="text-[11px] font-semibold text-ink-500 dark:text-ink-400">{s.label}</p>
-            </div>
-          </Card>
-        ))}
+        {!apiMode &&
+          stats.map((s) => (
+            <Card key={s.label} className="flex items-center gap-3">
+              <span className={cn("flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br text-white shadow-md", s.color)}>
+                <s.icon className="h-5 w-5" />
+              </span>
+              <div>
+                <p className="text-2xl font-extrabold text-ink-900 dark:text-white">{s.value}</p>
+                <p className="text-[11px] font-semibold text-ink-500 dark:text-ink-400">{s.label}</p>
+              </div>
+            </Card>
+          ))}
       </div>
 
       <Card pad={false}>
@@ -157,7 +167,8 @@ export function LegalHolds() {
             ]}
           />
         </div>
-        {filtered.length === 0 ? (
+        {apiMode && <PolicyPagination {...remoteHolds} total={remoteHolds.data?.meta.total ?? 0} />}
+        {remoteHolds.loading || remoteHolds.failed ? null : filtered.length === 0 ? (
           <EmptyState
             variant={tab === "released" ? "default" : "success"}
             title={tab === "active" ? L("لا توجد حجوزات نشطة", "No active holds") : L("لا توجد حجوزات مفرج عنها", "No released holds")}

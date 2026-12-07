@@ -31,7 +31,8 @@ function ticketLedger() {
   };
 }
 
-function buildService() {  return new ReportsService(
+function buildService() {
+  return new ReportsService(
     {} as never,
     {} as never,
     {} as never,
@@ -106,7 +107,9 @@ function scopedService(actor: { id: string; departmentId: string | null; role: s
     },
     reportTemplate: { findUnique: vi.fn().mockResolvedValue({ id: "rpt-2" }) },
     fileObject: {
-      findUnique: vi.fn().mockResolvedValue({ id: "file-1", storageKey: "reports/2026/run-1.csv", originalName: "rpt-2-run-1.csv", sizeBytes: 2048n }),
+      findUnique: vi
+        .fn()
+        .mockResolvedValue({ id: "file-1", storageKey: "reports/2026/run-1.csv", originalName: "rpt-2-run-1.csv", sizeBytes: 2048n }),
       create: vi.fn().mockResolvedValue({ id: "file-9" }),
     },
     document: { count: vi.fn().mockResolvedValue(0), groupBy: vi.fn().mockResolvedValue([]), findMany: vi.fn().mockResolvedValue([]) },
@@ -126,11 +129,13 @@ function scopedService(actor: { id: string; departmentId: string | null; role: s
   const access = {
     resolveActor: vi.fn().mockResolvedValue(actor),
     isGlobal: vi.fn().mockReturnValue(actor.role === "AUDITOR" || actor.role === "SYSTEM_ADMIN"),
-    documentVisibilityFilter: vi.fn().mockImplementation(async (candidate: { departmentId: string | null }) =>
-      candidate.departmentId
-        ? { OR: [{ folderId: { in: ["folder-visible"] } }, { folderId: null, departmentId: candidate.departmentId }] }
-        : { OR: [{ folderId: { in: ["folder-visible"] } }, { folderId: null }] },
-    ),
+    documentVisibilityFilter: vi
+      .fn()
+      .mockImplementation(async (candidate: { departmentId: string | null }) =>
+        candidate.departmentId
+          ? { OR: [{ folderId: { in: ["folder-visible"] } }, { folderId: null, departmentId: candidate.departmentId }] }
+          : { OR: [{ folderId: { in: ["folder-visible"] } }, { folderId: null }] },
+      ),
   };
   const audit = { record: vi.fn().mockResolvedValue(undefined) };
   const storage = {
@@ -210,19 +215,19 @@ describe("ReportsService department scope", () => {
     );
     expect(storage.presignDownload).not.toHaveBeenCalled();
     expect(audit.record).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "report.run.download", departmentId: "dept-finance", detail: expect.objectContaining({ mode: "proxy" }) }),
+      expect.objectContaining({
+        action: "report.run.download",
+        departmentId: "dept-finance",
+        detail: expect.objectContaining({ mode: "proxy" }),
+      }),
     );
   });
 
-  it("still lets a manager download the legacy runs they requested themselves", async () => {
+  it("denies an organization-wide run to a department manager even if they originally requested it", async () => {
     const { service, prisma } = scopedService(FINANCE);
     prisma.reportRun.findUnique.mockResolvedValue({ id: "run-9", departmentId: null, requestedById: "user-mgr", fileId: "file-1" });
 
-    await expect(service.downloadRun({ sub: "user-mgr" } as never, "run-9")).resolves.toEqual(
-      expect.objectContaining({
-        url: expect.stringMatching(/^\/api\/v1\/reports\/runs\/run-9\/content\?ticket=[A-Za-z0-9_-]{40,}$/),
-      }),
-    );
+    await expect(service.downloadRun({ sub: "user-mgr" } as never, "run-9")).rejects.toBeInstanceOf(ForbiddenException);
   });
 
   it("rejects an unknown run before touching storage", async () => {
@@ -275,7 +280,12 @@ describe("ReportsService department scope", () => {
     prisma.reportRun.findUnique.mockResolvedValueOnce({ id: "run-9", departmentId: "dept-finance", requestedById: null, fileId: "file-1" });
 
     const { url } = await service.downloadRun({ sub: "user-mgr" } as never, "run-9");
-    prisma.reportRun.findUnique.mockResolvedValue({ id: "run-9", departmentId: "dept-legal", requestedById: "user-other", fileId: "file-1" });
+    prisma.reportRun.findUnique.mockResolvedValue({
+      id: "run-9",
+      departmentId: "dept-legal",
+      requestedById: "user-other",
+      fileId: "file-1",
+    });
 
     await expect(service.openTicketDownload("run-9", ticketOf(url))).rejects.toBeInstanceOf(ForbiddenException);
   });
@@ -329,7 +339,8 @@ describe("ReportsService department scope", () => {
     expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ detail: { name: "Finance monthly", discardedRuns: 2 } }));
   });
 
-  it("blocks running a schedule owned by another department", async () => {    const { service, prisma } = scopedService(FINANCE);
+  it("blocks running a schedule owned by another department", async () => {
+    const { service, prisma } = scopedService(FINANCE);
     prisma.reportSchedule.findUnique.mockResolvedValue({ id: "sch-1", reportType: "rpt-2", departmentId: "dept-legal", isActive: true });
 
     await expect(service.runSchedule({ sub: "user-mgr" } as never, "sch-1")).rejects.toBeInstanceOf(ForbiddenException);
@@ -360,12 +371,14 @@ describe("ReportsService department scope", () => {
     prisma.reportSchedule.findUnique.mockResolvedValue({ id: "sch-1", departmentId: "dept-finance", recipients: [] });
     prisma.reportRun.create.mockResolvedValue({ id: "run-8", reportType: "rpt-2", format: "csv", scheduleId: "sch-1" });
     await service.createRun({ sub: "user-aud" } as never, { scheduleId: "sch-1", reportType: "rpt-2", format: "csv" });
-    expect(prisma.document.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({
-        departmentId: "dept-finance",
-        AND: [{ OR: [{ folderId: { in: ["folder-visible"] } }, { folderId: null }] }],
+    expect(prisma.document.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          departmentId: "dept-finance",
+          AND: [{ OR: [{ folderId: { in: ["folder-visible"] } }, { folderId: null }] }],
+        }),
       }),
-    }));
+    );
   });
 
   it("scopes the open task counter to the requester like the task list does", async () => {

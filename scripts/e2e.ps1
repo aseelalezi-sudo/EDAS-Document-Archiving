@@ -582,7 +582,7 @@ try {
   Assert ([int]$stepsBlocked.StatusCode -eq 409) "editing steps with pending approvals should be 409 (got $($stepsBlocked.StatusCode))"
   Log "approval-chain.steps: pending guard HTTP $($stepsBlocked.StatusCode)"
 
-  $empDecide = Invoke-WebRequest -Method Post -Uri "$base/approvals/$($sub.id)/decide" -Headers (AuthHeader $empTok) -ContentType 'application/json' -Body (@{ decision = 'APPROVED' } | ConvertTo-Json) -SkipHttpErrorCheck
+  $empDecide = Invoke-WebRequest -Method Post -Uri "$base/approvals/$($sub.id)/decide" -Headers (AuthHeader $empTok) -ContentType 'application/json' -Body (@{ stepOrder = $sub.currentStep.order; decision = 'APPROVED' } | ConvertTo-Json) -SkipHttpErrorCheck
   Assert ([int]$empDecide.StatusCode -eq 403) "employee decide should be 403 (got $($empDecide.StatusCode))"
   Log "approval.rbac: employee decide -> HTTP $($empDecide.StatusCode)"
 
@@ -598,7 +598,7 @@ try {
   Assert ([int]$foreignApproval.StatusCode -eq 403) "another department should not read the approval (got $($foreignApproval.StatusCode))"
   Log "approval.rbac: cross-department approval GET -> HTTP $($foreignApproval.StatusCode)"
 
-  $decided = (Invoke-RestMethod -Method Post -Uri "$base/approvals/$($sub.id)/decide" -Headers (AuthHeader $mgrTok) -ContentType 'application/json' -Body (@{ decision = 'APPROVED'; comment = 'موافق' } | ConvertTo-Json)).data
+  $decided = (Invoke-RestMethod -Method Post -Uri "$base/approvals/$($sub.id)/decide" -Headers (AuthHeader $mgrTok) -ContentType 'application/json' -Body (@{ stepOrder = $sub.currentStep.order; decision = 'APPROVED'; comment = 'موافق' } | ConvertTo-Json)).data
   Assert ($decided.status -eq 'APPROVED') 'approval should be approved'
   $docAfterApproval = (Invoke-RestMethod "$base/documents/$($doc2.id)" -Headers (AuthHeader $adminTok)).data
   Assert ($docAfterApproval.status -eq 'APPROVED') 'document should be APPROVED'
@@ -664,9 +664,9 @@ try {
   $early = Invoke-WebRequest -Method Post -Uri "$base/retention/items/$($destroyItem.id)/execute" -Headers (AuthHeader $adminTok) -ContentType 'application/json' -Body '{}' -SkipHttpErrorCheck
   Assert ([int]$early.StatusCode -eq 409 -and ($early.Content | ConvertFrom-Json).error.message -eq 'Retention period has not ended') 'future retention deadline should prevent destruction'
   @'
-UPDATE "RetentionItem" SET "dueAt" = now() - interval '1 day' WHERE id = :'item';
+UPDATE "RetentionItem" SET "dueAt" = now() - interval '1 day' WHERE "documentId" = :'document';
 UPDATE "Document" SET "retentionEnd" = now() - interval '1 day' WHERE id = :'document';
-'@ | docker exec -i $pgName psql -U edas -d edas -v ON_ERROR_STOP=1 -v "item=$($destroyItem.id)" -v "document=$($doc2.id)" *> $null
+'@ | docker exec -i $pgName psql -U edas -d edas -v ON_ERROR_STOP=1 -v "document=$($doc2.id)" *> $null
   Assert ($LASTEXITCODE -eq 0) 'set elapsed retention dates in the isolated test database'
   $destroyed = (Invoke-RestMethod -Method Post -Uri "$base/retention/items/$($destroyItem.id)/execute" -Headers (AuthHeader $adminTok) -ContentType 'application/json' -Body '{}').data
   Assert ($destroyed.document.status -eq 'DISPOSED') 'document should be DISPOSED'

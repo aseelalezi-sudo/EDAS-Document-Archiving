@@ -86,12 +86,18 @@ const auditEvent = {
 
 function buildService() {
   const prisma = {
-    retentionItem: { findUnique: vi.fn().mockResolvedValue(item), update: vi.fn(), updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+    retentionItem: {
+      count: vi.fn().mockResolvedValue(0),
+      findUnique: vi.fn().mockResolvedValue(item),
+      update: vi.fn(),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+    },
     document: {
       update: vi.fn().mockResolvedValue({ id: "doc-1", docNo: item.document.docNo, title: item.document.title, status: "DISPOSED" }),
     },
     documentVersion: { findMany: vi.fn(), deleteMany: vi.fn() },
     fileObject: { deleteMany: vi.fn() },
+    approvalInstance: { count: vi.fn().mockResolvedValue(0) },
     legalHoldDocument: { count: vi.fn().mockResolvedValue(0), findMany: vi.fn().mockResolvedValue([]) },
     auditEvent: { findFirst: vi.fn() },
     $executeRaw: vi.fn().mockResolvedValue(1),
@@ -306,6 +312,7 @@ function edgeService(options: { actor?: Record<string, unknown>; itemRow?: Recor
       delete: vi.fn().mockResolvedValue({}),
     },
     document: {
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       findUnique: vi.fn().mockResolvedValue({
         id: "doc-1",
         docNo: "DOC-1",
@@ -319,6 +326,7 @@ function edgeService(options: { actor?: Record<string, unknown>; itemRow?: Recor
     },
     documentVersion: { findMany: vi.fn().mockResolvedValue([]), deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
     fileObject: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
+    approvalInstance: { count: vi.fn().mockResolvedValue(0) },
     legalHoldDocument: { count: vi.fn().mockResolvedValue(0), findMany: vi.fn().mockResolvedValue([]) },
     auditEvent: { findFirst: vi.fn().mockResolvedValue([]) },
     $executeRaw: vi.fn().mockResolvedValue(1),
@@ -437,10 +445,12 @@ describe("RetentionService scheduling and item updates", () => {
 
     const extended = await service.updateItem({ sub: "u-1" } as never, "item-1", { dueAt: "2026-05-01T00:00:00.000Z" } as never);
 
-    expect(prisma.document.update).toHaveBeenCalledWith({
-      where: { id: "doc-1" },
-      data: { retentionEnd: new Date("2026-05-01T00:00:00.000Z") },
-    });
+    expect(prisma.document.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: "doc-1" }),
+        data: { retentionEnd: new Date("2026-05-01T00:00:00.000Z") },
+      }),
+    );
     expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ action: "retention.extend", actorId: null }), prisma);
     expect(extended).toMatchObject({ id: "item-1", onHold: false });
   });
@@ -535,6 +545,25 @@ describe("RetentionService execution edges", () => {
     await expect(service.execute({ sub: "u-1" } as never, "item-1", { action: "DESTROY" })).rejects.toThrow(
       "Retention period has not ended",
     );
+    expect(prisma.documentVersion.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("honors a future deadline from a different retention policy", async () => {
+    const { service, prisma } = edgeService();
+    prisma.retentionItem.count.mockResolvedValueOnce(1);
+
+    await expect(service.execute({ sub: "u-1" } as never, "item-1", { action: "DESTROY" })).rejects.toThrow(
+      "Retention period has not ended",
+    );
+    expect(prisma.retentionItem.count).toHaveBeenCalledWith({ where: { documentId: "doc-1", dueAt: { gt: expect.any(Date) } } });
+    expect(prisma.documentVersion.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("does not change the lifecycle while approval is pending", async () => {
+    const { service, prisma } = edgeService();
+    prisma.approvalInstance.count.mockResolvedValueOnce(1);
+
+    await expect(service.execute({ sub: "u-1" } as never, "item-1", { action: "DESTROY" })).rejects.toThrow("has a pending approval");
     expect(prisma.documentVersion.deleteMany).not.toHaveBeenCalled();
   });
 

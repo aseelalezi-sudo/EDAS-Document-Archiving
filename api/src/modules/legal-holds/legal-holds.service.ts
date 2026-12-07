@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { HoldStatus, Prisma } from "@prisma/client";
-import { advisoryLock, documentHoldLock } from "../../common/db/advisory-lock";
+import { advisoryLock, documentHoldLock, legalHoldLock } from "../../common/db/advisory-lock";
 import { AccessService, documentDepartmentFilter, type Actor } from "../../common/access/access.service";
 import type { Principal } from "../../common/auth/principal";
 import { PrismaService } from "../../common/prisma/prisma.service";
@@ -43,7 +43,7 @@ export class LegalHoldsService {
     const [items, total] = await this.prisma.$transaction([
       this.prisma.legalHold.findMany({
         where,
-        orderBy: { placedAt: "desc" },
+        orderBy: [{ placedAt: "desc" }, { id: "asc" }],
         skip: (page - 1) * pageSize,
         take: pageSize,
         include: this.visibleInclude(visibility),
@@ -110,6 +110,7 @@ export class LegalHoldsService {
     await this.assertDocuments(actor, [documentId]);
 
     await this.prisma.$transaction(async (tx) => {
+      await advisoryLock(tx, legalHoldLock(id));
       await advisoryLock(tx, documentHoldLock(documentId));
       await this.assertHoldActive(tx, id);
 
@@ -148,6 +149,7 @@ export class LegalHoldsService {
     await this.access.assertDepartmentScope(actor, link.document);
 
     await this.prisma.$transaction(async (tx) => {
+      await advisoryLock(tx, legalHoldLock(id));
       await this.assertHoldActive(tx, id);
 
       const removed = await tx.legalHoldDocument.deleteMany({ where: { holdId: id, documentId } });
@@ -174,11 +176,13 @@ export class LegalHoldsService {
     const hold = await this.mustFind(id);
     await this.assertVisible(actor, hold);
     if (hold.status === HoldStatus.RELEASED) throw new ConflictException("Legal hold is already released");
-    await this.assertWholeHold(actor, id);
 
     const releasedAt = new Date();
     const visibility = await this.access.documentVisibilityFilter(actor);
     const updated = await this.prisma.$transaction(async (tx) => {
+      await advisoryLock(tx, legalHoldLock(id));
+      await this.assertVisible(actor, hold, tx);
+      await this.assertWholeHold(actor, id, tx);
       const claimed = await tx.legalHold.updateMany({
         where: { id, status: { not: HoldStatus.RELEASED } },
         data: { status: HoldStatus.RELEASED, releasedById: actor.id || null, releasedAt },
@@ -226,20 +230,20 @@ export class LegalHoldsService {
     }
   }
 
-  private async assertVisible(actor: Actor, hold: HoldWithRelations) {
+  private async assertVisible(actor: Actor, hold: HoldWithRelations, db: Prisma.TransactionClient = this.prisma) {
     if (this.access.isGlobal(actor)) return;
     const visibility = await this.access.documentVisibilityFilter(actor);
     if (!visibility) return;
-    const scoped = await this.prisma.document.count({
+    const scoped = await db.document.count({
       where: { AND: [visibility], holds: { some: { holdId: hold.id } } },
     });
     if (scoped === 0) throw new ForbiddenException("Out of department scope");
   }
 
-  private async assertWholeHold(actor: Actor, holdId: string) {
+  private async assertWholeHold(actor: Actor, holdId: string, db: Prisma.TransactionClient) {
     if (this.access.isGlobal(actor)) return;
     const department = documentDepartmentFilter(actor.departmentId);
-    const outside = await this.prisma.document.count({
+    const outside = await db.document.count({
       where: { holds: { some: { holdId } }, NOT: department },
     });
     if (outside > 0) {

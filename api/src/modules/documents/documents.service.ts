@@ -845,7 +845,7 @@ export class DocumentsService {
 
   private async attachableFile(actor: Actor, fileId: string) {
     const file = await this.prisma.fileObject.findUnique({ where: { id: fileId } });
-    if (!file) throw new BadRequestException("File not found");
+    if (!file || file.storageKey.startsWith("reports/")) throw new BadRequestException("File not found");
     if (!this.access.isGlobal(actor) && file.uploadedById !== actor.id) {
       throw new ForbiddenException("Only the account that uploaded a file can attach it to a document");
     }

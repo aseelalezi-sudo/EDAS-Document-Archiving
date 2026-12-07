@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Clock, Gavel, Check, AlertTriangle, Trash2, Eye, Archive, FileClock, Lock, Search, X, Activity, FileCheck2 } from "lucide-react";
 import type { DestructionCertificateDto } from "@edas/shared";
@@ -8,8 +8,16 @@ import { PageHeader, DataTable, RowMenu, SectionTitle, ExportMenu } from "../com
 import { retentionItems } from "../data";
 import { useDocsStore } from "../store-docs";
 import { DestructionCertificateModal, ExtendRetentionModal } from "./policies-retention-parts";
+import { domainApi } from "../lib/domain-api";
+import { mapRetentionItem } from "../lib/api-mappers";
+import { PolicyPagination } from "./policies-pagination";
+import { usePolicyPage } from "./use-policy-page";
+
+const loadDisposals = (page: number, pageSize: number) =>
+  domainApi.retentionItems({ status: "executed", action: "DESTROY", page, pageSize });
+
 export function RetentionQueue() {
-  const { t, lang, toast, user } = useApp();
+  const { t, lang, toast, user, apiMode } = useApp();
   const L = (ar: string, en: string) => (lang === "en" ? en : ar);
   const [dispose, setDispose] = useState<(typeof retentionItems)[number] | null>(null);
   const [certificate, setCertificate] = useState<DestructionCertificateDto | null>(null);
@@ -23,12 +31,30 @@ export function RetentionQueue() {
   const [bulkDisposeOpen, setBulkDisposeOpen] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
   const { retention: items, removeRetention: removeItem, addHold, retentionCertificate } = useDocsStore();
+  const loadPending = useCallback(
+    (page: number, pageSize: number) =>
+      domainApi.retentionItems({
+        status: "scheduled",
+        page,
+        pageSize,
+        q: q.trim() || undefined,
+        urgency: fUrg === "all" ? undefined : fUrg,
+        hold: fHold === "all" ? undefined : fHold,
+      }),
+    [q, fUrg, fHold],
+  );
+  const pendingPage = usePolicyPage(apiMode, JSON.stringify([q, fUrg, fHold]), loadPending, items);
+  const disposalsPage = usePolicyPage(apiMode, "disposals", loadDisposals, items);
   const navigate = useNavigate();
-  const pendingItems = items.filter((item) => item.reviewStatus === "pending");
-  const disposedItems = items
-    .filter((item) => item.reviewStatus === "reviewed" && item.action === "DESTROY")
-    .slice()
-    .sort((a, b) => (b.executedAt || b.retentionEnd || "").localeCompare(a.executedAt || a.retentionEnd || ""));
+  const pendingItems = apiMode
+    ? (pendingPage.data?.items.map(mapRetentionItem) ?? [])
+    : items.filter((item) => item.reviewStatus === "pending");
+  const disposedItems = apiMode
+    ? (disposalsPage.data?.items.map(mapRetentionItem) ?? [])
+    : items
+        .filter((item) => item.reviewStatus === "reviewed" && item.action === "DESTROY")
+        .slice()
+        .sort((a, b) => (b.executedAt || b.retentionEnd || "").localeCompare(a.executedAt || a.retentionEnd || ""));
   const selectedItems = pendingItems.filter((item) => selected.includes(item.id));
   const heldSelected = selectedItems.filter((item) => item.onHold);
   const disposables = selectedItems.filter((item) => !item.onHold);
@@ -65,16 +91,21 @@ export function RetentionQueue() {
     { label: L("الإجمالي", "Total"), value: pendingItems.length, icon: Archive, color: "from-navy-400 to-navy-600", f: "all" },
   ];
 
-  const filtered = pendingItems.filter((r) => {
-    if (q && !(r.docTitle.includes(q) || r.docNo.toLowerCase().includes(q.toLowerCase()) || r.owner.includes(q) || r.policy.includes(q)))
-      return false;
-    if (fHold === "held" && !r.onHold) return false;
-    if (fHold === "free" && r.onHold) return false;
-    if (fUrg === "due" && r.daysLeft > 0) return false;
-    if (fUrg === "week" && !(r.daysLeft > 0 && r.daysLeft <= 7)) return false;
-    if (fUrg === "month" && !(r.daysLeft > 7 && r.daysLeft <= 30)) return false;
-    return true;
-  });
+  const filtered = apiMode
+    ? pendingItems
+    : pendingItems.filter((r) => {
+        if (
+          q &&
+          !(r.docTitle.includes(q) || r.docNo.toLowerCase().includes(q.toLowerCase()) || r.owner.includes(q) || r.policy.includes(q))
+        )
+          return false;
+        if (fHold === "held" && !r.onHold) return false;
+        if (fHold === "free" && r.onHold) return false;
+        if (fUrg === "due" && r.daysLeft > 0) return false;
+        if (fUrg === "week" && !(r.daysLeft > 0 && r.daysLeft <= 7)) return false;
+        if (fUrg === "month" && !(r.daysLeft > 7 && r.daysLeft <= 30)) return false;
+        return true;
+      });
 
   const urgencyCls = (d: number) =>
     d < 0
@@ -228,13 +259,13 @@ export function RetentionQueue() {
       {/* Clickable urgency stats */}
       <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
         {stats.map((s) => {
-          const active = fUrg === s.f;
+          const active = s.f === "hold" ? fHold === "held" : fUrg === s.f;
           return (
             <button
               key={s.label}
               type="button"
               aria-pressed={active}
-              onClick={() => setFUrg(active ? "all" : s.f)}
+              onClick={() => (s.f === "hold" ? setFHold(active ? "all" : "held") : setFUrg(active ? "all" : s.f))}
               className={cn(
                 "group relative overflow-hidden rounded-2xl border p-3.5 text-start shadow-soft transition-all hover:-translate-y-0.5 hover:shadow-card",
                 active
@@ -246,7 +277,7 @@ export function RetentionQueue() {
                 <span className={cn("flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br text-white shadow-md", s.color)}>
                   <s.icon className="h-4 w-4" />
                 </span>
-                {s.value > 0 && <span className="text-xl font-extrabold text-ink-900 dark:text-white">{s.value}</span>}
+                {!apiMode && s.value > 0 && <span className="text-xl font-extrabold text-ink-900 dark:text-white">{s.value}</span>}
               </div>
               <p className="mt-2 text-[11px] font-bold uppercase tracking-wide text-ink-500 dark:text-ink-400">{s.label}</p>
               {active && <Check className="absolute end-3 top-3 h-3.5 w-3.5 text-navy-600" />}
@@ -288,7 +319,7 @@ export function RetentionQueue() {
           <option value="free">{L("غير محجوزة", "Not held")}</option>
         </Select>
         <span className="ms-auto text-xs font-medium text-ink-400">
-          {filtered.length} {L("من", "of")} {pendingItems.length}
+          {filtered.length} {L("من", "of")} {apiMode ? (pendingPage.data?.meta.total ?? 0) : pendingItems.length}
         </span>
       </div>
 
@@ -329,7 +360,7 @@ export function RetentionQueue() {
       )}
 
       {/* Timeline strip */}
-      {pendingItems.length > 0 && (
+      {!apiMode && pendingItems.length > 0 && (
         <Card className="mb-4">
           <SectionTitle title={L("توزيع الاستحقاق", "Maturity distribution")} icon={<Activity className="h-4 w-4 text-navy-500" />} />
           <div className="space-y-2">
@@ -363,32 +394,37 @@ export function RetentionQueue() {
         </Card>
       )}
 
+      {apiMode && <PolicyPagination {...pendingPage} total={pendingPage.data?.meta.total ?? 0} />}
       <DataTable
         rows={filtered}
         empty={
-          <Card>
-            <EmptyState
-              variant="success"
-              title={L("لا توجد عناصر", "No items")}
-              description={L(
-                "لا توجد وثائق تقترب من نهاية الاحتفاظ ضمن هذه الفلاتر.",
-                "No documents nearing retention end within these filters.",
-              )}
-              action={
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    setQ("");
-                    setFUrg("all");
-                    setFHold("all");
-                  }}
-                >
-                  {L("مسح الفلاتر", "Clear filters")}
-                </Button>
-              }
-            />
-          </Card>
+          pendingPage.loading || pendingPage.failed ? (
+            <></>
+          ) : (
+            <Card>
+              <EmptyState
+                variant="success"
+                title={L("لا توجد عناصر", "No items")}
+                description={L(
+                  "لا توجد وثائق تقترب من نهاية الاحتفاظ ضمن هذه الفلاتر.",
+                  "No documents nearing retention end within these filters.",
+                )}
+                action={
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setQ("");
+                      setFUrg("all");
+                      setFHold("all");
+                    }}
+                  >
+                    {L("مسح الفلاتر", "Clear filters")}
+                  </Button>
+                }
+              />
+            </Card>
+          )
         }
         selectable
         selected={selected}
@@ -511,10 +547,13 @@ export function RetentionQueue() {
         )}
       />
 
-      {disposedItems.length > 0 && (
+      {(disposedItems.length > 0 || disposalsPage.loading || disposalsPage.failed) && (
         <Card className="mt-4">
           <SectionTitle
-            title={L(`سجل الإتلافات المنفّذة (${disposedItems.length})`, `Executed disposals (${disposedItems.length})`)}
+            title={L(
+              `سجل الإتلافات المنفّذة (${disposalsPage.data?.meta.total ?? disposedItems.length})`,
+              `Executed disposals (${disposalsPage.data?.meta.total ?? disposedItems.length})`,
+            )}
             icon={<FileCheck2 className="h-4 w-4 text-rose-500" />}
             action={
               <span className="text-[11px] text-ink-400">
@@ -525,7 +564,9 @@ export function RetentionQueue() {
               </span>
             }
           />
+          {apiMode && <PolicyPagination {...disposalsPage} total={disposalsPage.data?.meta.total ?? 0} />}
           <DataTable
+            empty={<></>}
             rows={disposedItems}
             columns={[
               {

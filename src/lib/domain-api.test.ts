@@ -73,7 +73,11 @@ describe("domainApi endpoint contract", () => {
   it("maps every write to its method and path", async () => {
     const steps: Step[] = [
       { call: () => domainApi.submitApproval({ documentId: "d1" }), method: "POST", url: "/api/v1/approvals" },
-      { call: () => domainApi.decideApproval("ap-1", { decision: "APPROVED" }), method: "POST", url: "/api/v1/approvals/ap-1/decide" },
+      {
+        call: () => domainApi.decideApproval("ap-1", { stepOrder: 1, decision: "APPROVED" }),
+        method: "POST",
+        url: "/api/v1/approvals/ap-1/decide",
+      },
       {
         call: () => domainApi.createApprovalChain({ name: "c", steps: [{ role: "SUPERVISOR" }] as never }),
         method: "POST",
