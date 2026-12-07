@@ -233,8 +233,9 @@ export function MyTasks() {
                       className="bg-emerald-600 hover:bg-emerald-700"
                       icon={<Check className="h-4 w-4" />}
                       onClick={() => {
+                        if (!approval.currentStep) return;
                         setApprovalBusy(true);
-                        void decideApproval(approval.id, "APPROVED").then((ok) => {
+                        void decideApproval(approval.id, approval.currentStep.order, "APPROVED").then((ok) => {
                           setApprovalBusy(false);
                           if (!ok) return;
                           toast({
@@ -604,9 +605,9 @@ export function MyTasks() {
               disabled={!approvalReason.trim() || approvalBusy}
               onClick={() => {
                 const target = approvalReject;
-                if (!target) return;
+                if (!target?.currentStep) return;
                 setApprovalBusy(true);
-                void decideApproval(target.id, "REJECTED", approvalReason.trim()).then((ok) => {
+                void decideApproval(target.id, target.currentStep.order, "REJECTED", approvalReason.trim()).then((ok) => {
                   setApprovalBusy(false);
                   if (!ok) return;
                   setApprovalReject(null);

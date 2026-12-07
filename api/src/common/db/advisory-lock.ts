@@ -12,3 +12,7 @@ export async function advisoryLock(tx: Prisma.TransactionClient, key: string): P
 export function documentHoldLock(documentId: string): string {
   return `edas.document.hold.${documentId}`;
 }
+
+export function legalHoldLock(holdId: string): string {
+  return `edas.legal-hold.${holdId}`;
+}

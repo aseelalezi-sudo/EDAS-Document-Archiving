@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { AclAction, ApprovalStatus, DocumentStatus, NotificationLevel, Prisma, UserRole } from "@prisma/client";
 import { AccessService } from "../../common/access/access.service";
 import type { Principal } from "../../common/auth/principal";
@@ -23,6 +23,7 @@ type InstanceWithRelations = Prisma.ApprovalInstanceGetPayload<{ include: typeof
 
 @Injectable()
 export class ApprovalsService {
+  private readonly logger = new Logger(ApprovalsService.name);
   constructor(
     private readonly prisma: PrismaService,
     private readonly access: AccessService,
@@ -195,6 +196,12 @@ export class ApprovalsService {
       const pending = await tx.approvalInstance.count({ where: { documentId: document.id, status: ApprovalStatus.PENDING } });
       if (pending > 0) throw new ConflictException("Document already has a pending approval");
 
+      const transitioned = await tx.document.updateMany({
+        where: { id: document.id, deletedAt: null, isRecord: false, status: { not: DocumentStatus.DISPOSED } },
+        data: { status: DocumentStatus.IN_REVIEW },
+      });
+      if (transitioned.count === 0) throw new ConflictException("Document is not available for approval");
+
       const created = await tx.approvalInstance.create({
         data: {
           documentId: document.id,
@@ -203,8 +210,6 @@ export class ApprovalsService {
         },
         include: INSTANCE_INCLUDE,
       });
-
-      await tx.document.update({ where: { id: document.id }, data: { status: DocumentStatus.IN_REVIEW } });
 
       await this.audit.record(
         {
@@ -221,13 +226,15 @@ export class ApprovalsService {
       return created;
     });
 
-    await this.notifications.pushToRole(chain.steps[0].role, document, {
-      title: "طلب اعتماد جديد",
-      message: `الوثيقة ${document.docNo} بانتظار اعتمادك`,
-      level: NotificationLevel.WARNING,
-      entityType: "Document",
-      entityId: document.id,
-    });
+    await this.notifications
+      .pushToRole(chain.steps[0].role, document, {
+        title: "طلب اعتماد جديد",
+        message: `الوثيقة ${document.docNo} بانتظار اعتمادك`,
+        level: NotificationLevel.WARNING,
+        entityType: "Document",
+        entityId: document.id,
+      })
+      .catch(() => this.logger.warn(`Could not deliver approval notification for ${instance.id}`));
 
     return this.toDto(instance);
   }
@@ -239,6 +246,7 @@ export class ApprovalsService {
     const updated = await this.prisma.$transaction(async (tx) => {
       if (seen.chainId) await advisoryLock(tx, `edas.chain.${seen.chainId}`);
       await advisoryLock(tx, `edas.approval.${id}`);
+      await advisoryLock(tx, documentHoldLock(seen.documentId));
 
       const instance = await tx.approvalInstance.findUnique({ where: { id }, include: INSTANCE_INCLUDE });
       if (!instance) throw new NotFoundException("Approval not found");
@@ -254,6 +262,7 @@ export class ApprovalsService {
       if (actor.role !== current.role && actor.role !== UserRole.SYSTEM_ADMIN) {
         throw new ForbiddenException(`This step requires the ${current.role} role`);
       }
+      if (current.order !== dto.stepOrder) throw new ConflictException("The approval step has changed");
 
       const isLastStep = instance.decisions.length + 1 >= steps.length;
       const decision = dto.decision as ApprovalStatus;
@@ -261,6 +270,12 @@ export class ApprovalsService {
         decision === ApprovalStatus.REJECTED ? ApprovalStatus.REJECTED : isLastStep ? ApprovalStatus.APPROVED : ApprovalStatus.PENDING;
       const nextDocumentStatus =
         decision === ApprovalStatus.REJECTED ? DocumentStatus.DRAFT : isLastStep ? DocumentStatus.APPROVED : DocumentStatus.IN_REVIEW;
+
+      const transitioned = await tx.document.updateMany({
+        where: { id: instance.documentId, deletedAt: null, isRecord: false, status: DocumentStatus.IN_REVIEW },
+        data: { status: nextDocumentStatus },
+      });
+      if (transitioned.count === 0) throw new ConflictException("Document is not available for approval");
 
       try {
         await tx.approvalDecision.create({
@@ -283,8 +298,6 @@ export class ApprovalsService {
       });
       if (claimed.count === 0) throw new ConflictException("Approval is no longer pending");
 
-      await tx.document.update({ where: { id: instance.documentId }, data: { status: nextDocumentStatus } });
-
       await this.audit.record(
         {
           action: "approval.decide",
@@ -304,23 +317,27 @@ export class ApprovalsService {
 
     const nextStep = updated.status === ApprovalStatus.PENDING ? this.currentStep(updated) : null;
     if (nextStep) {
-      await this.notifications.pushToRole(nextStep.role, updated.document, {
-        title: "طلب اعتماد جديد",
-        message: `الوثيقة ${updated.document.docNo} بانتظار اعتمادك`,
-        level: NotificationLevel.WARNING,
-        entityType: "Document",
-        entityId: updated.documentId,
-      });
+      await this.notifications
+        .pushToRole(nextStep.role, updated.document, {
+          title: "طلب اعتماد جديد",
+          message: `الوثيقة ${updated.document.docNo} بانتظار اعتمادك`,
+          level: NotificationLevel.WARNING,
+          entityType: "Document",
+          entityId: updated.documentId,
+        })
+        .catch(() => this.logger.warn(`Could not deliver approval notification for ${id}`));
     } else if (updated.startedById) {
       const approved = updated.status === ApprovalStatus.APPROVED;
-      await this.notifications.push({
-        userId: updated.startedById,
-        title: approved ? "تم اعتماد الوثيقة" : "تم رفض الوثيقة",
-        message: `الوثيقة ${updated.document.docNo}`,
-        level: approved ? NotificationLevel.SUCCESS : NotificationLevel.ERROR,
-        entityType: "Document",
-        entityId: updated.documentId,
-      });
+      await this.notifications
+        .push({
+          userId: updated.startedById,
+          title: approved ? "تم اعتماد الوثيقة" : "تم رفض الوثيقة",
+          message: `الوثيقة ${updated.document.docNo}`,
+          level: approved ? NotificationLevel.SUCCESS : NotificationLevel.ERROR,
+          entityType: "Document",
+          entityId: updated.documentId,
+        })
+        .catch(() => this.logger.warn(`Could not deliver approval notification for ${id}`));
     }
 
     return this.toDto(updated);

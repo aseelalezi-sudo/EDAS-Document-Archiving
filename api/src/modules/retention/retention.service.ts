@@ -194,7 +194,12 @@ export class RetentionService {
     const where: Prisma.RetentionItemWhereInput = {};
     if (query.status) where.status = query.status;
     if (query.policyId) where.policyId = query.policyId;
-    if (query.dueOnly) where.dueAt = { lte: new Date() };
+    if (query.action) where.action = query.action;
+    const now = Date.now();
+    const week = new Date(now + 7 * 86_400_000);
+    if (query.dueOnly || query.urgency === "due") where.dueAt = { lte: new Date(now) };
+    else if (query.urgency === "week") where.dueAt = { gt: new Date(now), lte: week };
+    else if (query.urgency === "month") where.dueAt = { gt: week, lte: new Date(now + 30 * 86_400_000) };
 
     if (this.access.isGlobal(actor)) {
       if (query.departmentId) where.document = { departmentId: query.departmentId };
@@ -202,11 +207,26 @@ export class RetentionService {
       const visibility = await this.access.documentVisibilityFilter(actor);
       if (visibility) where.document = visibility;
     }
+    if (query.hold) {
+      const activeHold = { hold: { status: "ACTIVE" as const } };
+      const holds = query.hold === "held" ? { some: activeHold } : { none: activeHold };
+      where.AND = [{ document: { holds } }];
+    }
+    const search = query.q?.trim();
+    if (search) {
+      const match = { contains: search, mode: "insensitive" as const };
+      where.OR = [
+        { document: { title: match } },
+        { document: { docNo: match } },
+        { document: { owner: { name: match } } },
+        { policy: { name: match } },
+      ];
+    }
 
     const [items, total] = await this.prisma.$transaction([
       this.prisma.retentionItem.findMany({
         where,
-        orderBy: { dueAt: "asc" },
+        orderBy: query.status === "executed" ? [{ executedAt: "desc" }, { id: "asc" }] : [{ dueAt: "asc" }, { id: "asc" }],
         skip: (page - 1) * pageSize,
         take: pageSize,
         include: ITEM_INCLUDE,
@@ -291,7 +311,10 @@ export class RetentionService {
       const current = await tx.retentionItem.findUnique({ where: { id } });
       if (!current || current.status === "executed") throw new ConflictException("Retention item is no longer scheduled");
       if (dueAt < current.dueAt) throw new BadRequestException("Retention deadline can only be extended");
-      await tx.document.update({ where: { id: item.documentId }, data: { retentionEnd: dueAt } });
+      await tx.document.updateMany({
+        where: { id: item.documentId, OR: [{ retentionEnd: null }, { retentionEnd: { lt: dueAt } }] },
+        data: { retentionEnd: dueAt },
+      });
       const changed = await tx.retentionItem.update({ where: { id }, data: { dueAt }, include: ITEM_INCLUDE });
       await this.audit.record(
         {
@@ -326,6 +349,8 @@ export class RetentionService {
       const current = await tx.retentionItem.findUnique({ where: { id }, include: ITEM_INCLUDE });
       if (!current || current.status === "executed") throw new ConflictException("Retention item is no longer scheduled");
       if (current.document.status === DocumentStatus.DISPOSED) throw new ConflictException("Document has already been disposed");
+      const pendingApprovals = await tx.approvalInstance.count({ where: { documentId: current.documentId, status: "PENDING" } });
+      if (pendingApprovals > 0) throw new ConflictException("Document has a pending approval");
       const action = dto.action ?? current.action;
       const destroying = action === RetentionAction.DESTROY;
 
@@ -334,7 +359,12 @@ export class RetentionService {
           where: { documentId: item.documentId, hold: { status: "ACTIVE" } },
         });
         if (activeHolds > 0) throw new ConflictException("Document is under legal hold");
-        if (current.dueAt > executedAt || (current.document.retentionEnd && current.document.retentionEnd > executedAt)) {
+        const outstanding = await tx.retentionItem.count({ where: { documentId: current.documentId, dueAt: { gt: executedAt } } });
+        if (
+          outstanding > 0 ||
+          current.dueAt > executedAt ||
+          (current.document.retentionEnd && current.document.retentionEnd > executedAt)
+        ) {
           throw new ConflictException("Retention period has not ended");
         }
       }

@@ -1115,14 +1115,14 @@ describe("documents store actions over the API", () => {
 
     let decided = false;
     await act(async () => {
-      decided = await result.current.docs.decideApproval("ap-1", "APPROVED", "موافق");
+      decided = await result.current.docs.decideApproval("ap-1", 1, "APPROVED", "موافق");
     });
     expect(decided).toBe(true);
-    expect(mocks.domain.decideApproval).toHaveBeenCalledWith("ap-1", { decision: "APPROVED", comment: "موافق" });
+    expect(mocks.domain.decideApproval).toHaveBeenCalledWith("ap-1", { stepOrder: 1, decision: "APPROVED", comment: "موافق" });
 
     mocks.domain.decideApproval.mockRejectedValue(new Error("decision down"));
     await act(async () => {
-      decided = await result.current.docs.decideApproval("ap-1", "REJECTED");
+      decided = await result.current.docs.decideApproval("ap-1", 1, "REJECTED");
     });
     expect(decided).toBe(false);
     expect(result.current.app.toasts.map((toast) => toast.title)).toContain(API_ERROR_TITLE);

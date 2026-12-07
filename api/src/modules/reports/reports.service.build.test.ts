@@ -1,4 +1,5 @@
 import { BadRequestException, ForbiddenException, NotFoundException } from "@nestjs/common";
+import { createHash } from "node:crypto";
 import { NotificationLevel, ReportCadence } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
 import { DownloadTicketService } from "../../common/download/download-ticket.service";
@@ -13,6 +14,76 @@ interface ReportTableFixture {
 
 const MANAGER = { id: "user-mgr", departmentId: "dept-finance", role: "DEPT_MANAGER" };
 const ADMIN = { id: "user-admin", departmentId: null, role: "SYSTEM_ADMIN" };
+
+describe("Report document access at download", () => {
+  const principal = { sub: "user-mgr" } as never;
+
+  it("invalidates an issued ticket when a report document is no longer visible", async () => {
+    const { service, prisma } = build();
+    const capturedAt = new Date().toISOString();
+    prisma.reportRun.findUnique.mockResolvedValue({
+      id: "run-9",
+      reportType: "rpt-4",
+      departmentId: "dept-finance",
+      fileId: "file-1",
+      accessSnapshot: {
+        departmentId: "dept-finance",
+        visibility: { OR: [{ folderId: { in: ["folder-visible"] } }, { folderId: null }] },
+        capturedAt,
+        documentFingerprint: createHash("sha256").update("doc-1\n").digest("hex"),
+      },
+    });
+    prisma.fileObject.findUnique.mockResolvedValue({ storageKey: "reports/2026/run.pdf", originalName: "run.pdf", sizeBytes: 10n });
+    prisma.document.findMany.mockResolvedValueOnce([{ id: "doc-1" }]).mockResolvedValueOnce([]);
+    const { url } = await service.downloadRun(principal, "run-9");
+    const ticket = new URL(url, "https://example.test").searchParams.get("ticket")!;
+
+    await expect(service.openTicketDownload("run-9", ticket)).rejects.toThrow("Regenerate this report");
+    expect(prisma.fileObject.findUnique).toHaveBeenCalledTimes(1);
+  });
+
+  it("denies legacy document reports without recorded scope", async () => {
+    const { service, prisma } = build();
+    prisma.reportRun.findUnique.mockResolvedValue({ id: "run-9", reportType: "rpt-5", departmentId: "dept-finance", fileId: "file-1" });
+
+    await expect(service.downloadRun(principal, "run-9")).rejects.toThrow("Regenerate this report");
+    expect(prisma.fileObject.findUnique).not.toHaveBeenCalled();
+  });
+
+  it("checks the current role, including for public ticket delivery", async () => {
+    const { service, prisma, access } = build();
+    prisma.reportRun.findUnique.mockResolvedValue({ id: "run-9", reportType: "rpt-3", departmentId: "dept-finance", fileId: "file-1" });
+    prisma.fileObject.findUnique.mockResolvedValue({ storageKey: "reports/2026/run.pdf", originalName: "run.pdf", sizeBytes: 10n });
+    const { url } = await service.downloadRun(principal, "run-9");
+    access.resolveActor.mockResolvedValueOnce({ ...MANAGER, role: "EMPLOYEE" });
+    const ticket = new URL(url, "https://example.test").searchParams.get("ticket")!;
+
+    await expect(service.openTicketDownload("run-9", ticket)).rejects.toThrow("Report download access was denied");
+  });
+
+  it("fingerprints the complete document scope in stable batches", async () => {
+    const { service, prisma, access } = build(ADMIN);
+    const ids = Array.from({ length: 5_000 }, (_, index) => ({ id: String(index).padStart(5, "0") }));
+    access.documentVisibilityFilter.mockResolvedValueOnce(undefined as never);
+    prisma.document.findMany.mockResolvedValueOnce(ids).mockResolvedValueOnce([{ id: "05000" }]);
+
+    await service.createRun(principal, { reportType: "rpt-1", format: "csv" });
+
+    const expected = createHash("sha256")
+      .update([...ids.map((item) => item.id), "05000"].join("\n") + "\n")
+      .digest("hex");
+    expect(prisma.document.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: { AND: [{ createdAt: { lte: expect.any(Date) } }, { id: { gt: "04999" } }] },
+      }),
+    );
+    expect(prisma.reportRun.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ accessSnapshot: { capturedAt: expect.any(String), documentFingerprint: expected } }),
+      }),
+    );
+  });
+});
 
 function ticketLedger() {
   const used = new Set<string>();
@@ -73,11 +144,13 @@ function build(actor: { id: string; departmentId: string | null; role: string } 
   const access = {
     resolveActor: vi.fn().mockResolvedValue(actor),
     isGlobal: vi.fn().mockReturnValue(actor.role === "SYSTEM_ADMIN" || actor.role === "AUDITOR"),
-    documentVisibilityFilter: vi.fn().mockImplementation(async (candidate: { departmentId: string | null }) =>
-      candidate.departmentId
-        ? { OR: [{ folderId: { in: ["folder-visible"] } }, { folderId: null, departmentId: candidate.departmentId }] }
-        : { OR: [{ folderId: { in: ["folder-visible"] } }, { folderId: null }] },
-    ),
+    documentVisibilityFilter: vi
+      .fn()
+      .mockImplementation(async (candidate: { departmentId: string | null }) =>
+        candidate.departmentId
+          ? { OR: [{ folderId: { in: ["folder-visible"] } }, { folderId: null, departmentId: candidate.departmentId }] }
+          : { OR: [{ folderId: { in: ["folder-visible"] } }, { folderId: null }] },
+      ),
   };
   const audit = { record: vi.fn().mockResolvedValue(undefined) };
   const storage = { bucketName: "edas", put: vi.fn().mockResolvedValue(undefined) };

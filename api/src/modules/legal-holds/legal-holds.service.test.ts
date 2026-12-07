@@ -130,6 +130,8 @@ describe("LegalHoldsService department scope", () => {
     const { service, prisma } = buildService(FINANCE, 1, 2);
 
     await expect(service.release({ sub: "user-mgr" } as never, "hold-1")).rejects.toBeInstanceOf(ForbiddenException);
+    expect(prisma.$executeRaw).toHaveBeenCalledWith(expect.anything(), "edas.legal-hold.hold-1");
+    expect(prisma.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(prisma.document.count.mock.invocationCallOrder.at(-1)!);
     expect(prisma.legalHold.updateMany).not.toHaveBeenCalled();
     expect(prisma.document.count).toHaveBeenCalledWith({
       where: {
@@ -320,7 +322,7 @@ describe("LegalHoldsService writes", () => {
 
     await expect(service.addDocument({ sub: "user-mgr" } as never, "hold-1", "doc-1")).resolves.toMatchObject({ id: "hold-1" });
 
-    expect(prisma.$executeRaw).toHaveBeenCalledOnce();
+    expect(prisma.$executeRaw).toHaveBeenCalledTimes(2);
     expect(prisma.legalHoldDocument.create).toHaveBeenCalledWith({ data: { holdId: "hold-1", documentId: "doc-1" } });
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -422,7 +424,7 @@ describe("LegalHoldsService listing and reads", () => {
     const result = await service.list({ sub: "user-admin" } as never, { status: "ACTIVE" } as never);
 
     expect(prisma.legalHold.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { status: "ACTIVE" }, skip: 0, take: 25, orderBy: { placedAt: "desc" } }),
+      expect.objectContaining({ where: { status: "ACTIVE" }, skip: 0, take: 25, orderBy: [{ placedAt: "desc" }, { id: "asc" }] }),
     );
     expect(result.meta).toEqual({ page: 1, pageSize: 25, total: 1 });
   });

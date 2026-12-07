@@ -79,13 +79,14 @@ function buildService(actor: { id: string; departmentId: string | null; role: st
     },
     retentionItem: {
       findMany: vi.fn(async (_args: { where?: Record<string, unknown>; skip?: number; take?: number } = {}) => state.items),
-      count: vi.fn(async () => state.total),
+      count: vi.fn(async ({ where }: { where: { dueAt?: { gt?: Date } } }) => (where.dueAt?.gt ? 0 : state.total)),
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) => (where.id === state.item.id ? state.item : null)),
       upsert: vi.fn(async ({ create }: { create: Record<string, unknown> }) => ({ id: "item-1", ...create })),
       update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({ ...state.item, ...data })),
       updateMany: vi.fn(async () => ({ count: state.claimed })),
     },
     document: {
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) => (where.id === state.document.id ? state.document : null)),
       update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => ({
         id: where.id,
@@ -99,6 +100,7 @@ function buildService(actor: { id: string; departmentId: string | null; role: st
       deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     fileObject: { deleteMany: vi.fn().mockResolvedValue({ count: 1 }) },
+    approvalInstance: { count: vi.fn().mockResolvedValue(0) },
     legalHoldDocument: {
       count: vi.fn().mockResolvedValue(0),
       findMany: vi.fn(async () => state.holds),
@@ -227,6 +229,48 @@ describe("RetentionService policy catalogue", () => {
 });
 
 describe("RetentionService item listing", () => {
+  it.each([
+    { urgency: "due", hold: "held", range: { lte: expect.any(Date) }, relation: "some" },
+    { urgency: "week", hold: "free", range: { gt: expect.any(Date), lte: expect.any(Date) }, relation: "none" },
+    { urgency: "month", hold: "held", range: { gt: expect.any(Date), lte: expect.any(Date) }, relation: "some" },
+  ] as const)("filters the queue before paging for $urgency and $hold", async ({ urgency, hold, range, relation }) => {
+    const { service, prisma } = buildService();
+    const match = { contains: "DOC", mode: "insensitive" };
+
+    await service.listItems(PRINCIPAL, { status: "scheduled", q: " DOC ", urgency, hold, page: 2, pageSize: 50 });
+
+    expect(prisma.retentionItem.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skip: 50,
+        take: 50,
+        where: expect.objectContaining({
+          status: "scheduled",
+          dueAt: range,
+          AND: [{ document: { holds: { [relation]: { hold: { status: "ACTIVE" } } } } }],
+          OR: [
+            { document: { title: match } },
+            { document: { docNo: match } },
+            { document: { owner: { name: match } } },
+            { policy: { name: match } },
+          ],
+        }),
+      }),
+    );
+  });
+
+  it("paginates only completed disposals for the destruction history", async () => {
+    const { service, prisma } = buildService();
+
+    await service.listItems(PRINCIPAL, { status: "executed", action: "DESTROY" });
+
+    expect(prisma.retentionItem.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ status: "executed", action: "DESTROY" }),
+        orderBy: [{ executedAt: "desc" }, { id: "asc" }],
+      }),
+    );
+  });
+
   it("pages the items, scopes them to the department and flags holds", async () => {
     const { service, prisma, state } = buildService();
     state.holds = [{ documentId: "doc-1" }];
@@ -391,10 +435,9 @@ describe("RetentionService item updates", () => {
 
     const updated = await service.updateItem(PRINCIPAL, "item-1", { dueAt: "2027-05-01" } as never);
 
-    expect(prisma.document.update).toHaveBeenCalledWith({
-      where: { id: "doc-1" },
-      data: { retentionEnd: new Date("2027-05-01") },
-    });
+    expect(prisma.document.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: "doc-1" }), data: { retentionEnd: new Date("2027-05-01") } }),
+    );
     expect(prisma.retentionItem.update).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: "item-1" }, data: { dueAt: new Date("2027-05-01") } }),
     );

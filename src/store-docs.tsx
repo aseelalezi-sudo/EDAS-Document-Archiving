@@ -216,7 +216,7 @@ interface DocsState {
   requestChanges: (taskId: string, comment: string) => Promise<boolean>;
   pendingApprovals: ApprovalInstanceDto[];
   approvalsReady: boolean;
-  decideApproval: (id: string, decision: "APPROVED" | "REJECTED", comment?: string) => Promise<boolean>;
+  decideApproval: (id: string, stepOrder: number, decision: "APPROVED" | "REJECTED", comment?: string) => Promise<boolean>;
   refetchApprovals: () => Promise<void>;
   logAction: (action: string, entityType: string, entityId: string, moduleName: string) => void;
   can: (action: PermAction, folderId: string, docDeptId?: string) => boolean;
@@ -325,7 +325,7 @@ function DocumentStore({ children }: { children: ReactNode }) {
           docsApi.foldersTree(),
           loadDocumentWindows((after) => docsApi.listDocumentWindow(after, PAGE_SIZE), 1),
           loadAllPages((page) => docsApi.trashDocuments(page)),
-          loadAllPages((page) => domainApi.retentionItems(page)),
+          loadAllPages((page) => domainApi.retentionItems({ ...page, status: "scheduled" }), { maxPages: 1 }),
           domainApi.holds(),
           domainApi.tasks().catch(() => null),
           domainApi.pendingApprovals().catch(() => null),
@@ -803,14 +803,14 @@ function DocumentStore({ children }: { children: ReactNode }) {
     void refetchApprovals().catch((reason) => logError("approval refetch", reason));
   };
 
-  const decideApproval = async (id: string, decision: "APPROVED" | "REJECTED", comment?: string): Promise<boolean> => {
+  const decideApproval = async (id: string, stepOrder: number, decision: "APPROVED" | "REJECTED", comment?: string): Promise<boolean> => {
     if (!apiMode) {
       setApprovals((prev) => prev.filter((item) => item.id !== id));
       return true;
     }
     try {
-      await domainApi.decideApproval(id, { decision, comment });
-      await refetchApprovals();
+      await domainApi.decideApproval(id, { stepOrder, decision, comment });
+      await refetchApprovals().catch((reason) => logError("approval refetch", reason));
       return true;
     } catch (error) {
       recoverApprovals(error);
@@ -1399,7 +1399,7 @@ function DocumentStore({ children }: { children: ReactNode }) {
 
   const refetchRetention = async () => {
     const [retentionPage, docsPage, holdsPage] = await Promise.all([
-      loadAllPages((page) => domainApi.retentionItems(page)),
+      loadAllPages((page) => domainApi.retentionItems({ ...page, status: "scheduled" }), { maxPages: 1 }),
       loadDocumentWindows((after) => docsApi.listDocumentWindow(after, PAGE_SIZE), docsPagesRef.current),
       domainApi.holds(),
     ]);

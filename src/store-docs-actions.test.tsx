@@ -614,7 +614,7 @@ describe("store document moves and task actions", () => {
     const { result } = render();
 
     await act(async () => {
-      await expect(result.current.docs.decideApproval("apr-1", "APPROVED", "موافق")).resolves.toBe(true);
+      await expect(result.current.docs.decideApproval("apr-1", 1, "APPROVED", "موافق")).resolves.toBe(true);
     });
   });
 });

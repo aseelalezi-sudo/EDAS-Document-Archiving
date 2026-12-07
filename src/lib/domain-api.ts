@@ -49,7 +49,7 @@ export const domainApi = {
   submitApproval: (body: { documentId: string; chainId?: string; comment?: string }) => client.post<{ id: string }>("/approvals", body),
   approvals: () => client.get<Paginated<ApprovalInstanceDto>>("/approvals", { query: { pageSize: 100 } }),
   pendingApprovals: () => client.get<{ items: ApprovalInstanceDto[]; meta: { total: number } }>("/approvals/pending"),
-  decideApproval: (id: string, body: { decision: "APPROVED" | "REJECTED"; comment?: string }) =>
+  decideApproval: (id: string, body: { stepOrder: number; decision: "APPROVED" | "REJECTED"; comment?: string }) =>
     client.post<ApprovalInstanceDto>(`/approvals/${id}/decide`, body),
   approvalChains: () => client.get<Paginated<ApprovalChainDto>>("/approval-chains"),
   createApprovalChain: (body: { name: string; description?: string; steps: { role: UserRole; order?: number; name?: string }[] }) =>
@@ -83,7 +83,18 @@ export const domainApi = {
     },
   ) => client.patch<RetentionPolicyDto>(`/retention/policies/${id}`, body),
   deleteRetentionPolicy: (id: string) => client.del<{ id: string; deleted: boolean }>(`/retention/policies/${id}`),
-  retentionItems: (params: { dueOnly?: boolean; status?: string; page?: number; pageSize?: number } = {}) =>
+  retentionItems: (
+    params: {
+      dueOnly?: boolean;
+      status?: string;
+      action?: RetentionActionDto;
+      q?: string;
+      urgency?: string;
+      hold?: string;
+      page?: number;
+      pageSize?: number;
+    } = {},
+  ) =>
     client.get<Paginated<RetentionItemDto>>("/retention/items", {
       query: params as unknown as Record<string, string | number | boolean | undefined>,
     }),
@@ -96,7 +107,8 @@ export const domainApi = {
       document: Pick<DocumentDto, "id" | "docNo" | "title" | "status" | "retentionEnd">;
     }>(`/retention/items/${id}/execute`, action ? { action } : {}),
   retentionCertificate: (id: string) => client.get<DestructionCertificateDto>(`/retention/items/${id}/certificate`),
-  holds: () => client.get<Paginated<LegalHoldDto>>("/legal-holds", { query: { pageSize: 100 } }),
+  holds: (params: { status?: LegalHoldDto["status"]; page?: number; pageSize?: number } = {}) =>
+    client.get<Paginated<LegalHoldDto>>("/legal-holds", { query: { pageSize: 100, ...params } }),
   createHold: (body: { caseNo: string; reason: string; documentIds?: string[] }) => client.post<LegalHoldDto>("/legal-holds", body),
   releaseHold: (id: string) => client.post<LegalHoldDto>(`/legal-holds/${id}/release`, {}),
   tasks: () => client.get<Paginated<TaskDto>>("/tasks", { query: { pageSize: 100 } }),

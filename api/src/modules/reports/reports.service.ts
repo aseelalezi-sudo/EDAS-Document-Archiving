@@ -26,6 +26,20 @@ interface ReportTable {
 }
 
 const SYSTEM_ACTOR: Actor = { id: "", departmentId: null, role: UserRole.SYSTEM_ADMIN };
+export const REPORT_RUN_READ_ROLES: readonly UserRole[] = [
+  UserRole.SYSTEM_ADMIN,
+  UserRole.DEPT_MANAGER,
+  UserRole.ARCHIVIST,
+  UserRole.AUDITOR,
+];
+const DOCUMENT_REPORTS = new Set(["rpt-1", "rpt-2", "rpt-4", "rpt-5", "rpt-8"]);
+
+interface ReportAccessSnapshot {
+  departmentId?: DepartmentMatch;
+  visibility?: Prisma.DocumentWhereInput;
+  capturedAt: string;
+  documentFingerprint: string;
+}
 export interface ReportDownloadContent {
   key: string;
   contentType: string;
@@ -276,6 +290,7 @@ export class ReportsService {
         orderBy: { createdAt: "desc" },
         skip: (page - 1) * pageSize,
         take: pageSize,
+        omit: { accessSnapshot: true },
         include: { schedule: { select: { id: true, name: true } } },
       }),
       this.prisma.reportRun.count({ where }),
@@ -438,15 +453,54 @@ export class ReportsService {
   }
 
   private async authorizedRun(actor: Actor, id: string) {
+    if (!REPORT_RUN_READ_ROLES.includes(actor.role)) throw new ForbiddenException("Report download access was denied");
     const run = await this.prisma.reportRun.findUnique({ where: { id } });
     if (!run) throw new NotFoundException("Report run not found");
-    if (!this.access.isGlobal(actor) && run.departmentId !== actor.departmentId && run.requestedById !== actor.id) {
+    if (!this.access.isGlobal(actor) && run.departmentId !== actor.departmentId) {
       throw new ForbiddenException("This report was generated for another department");
     }
     if (!run.fileId) throw new NotFoundException("Report file is not ready");
+    if (DOCUMENT_REPORTS.has(run.reportType)) {
+      const snapshot = run.accessSnapshot as unknown as ReportAccessSnapshot | null;
+      if (!snapshot) throw new ForbiddenException("Regenerate this report to verify its document access");
+      const currentVisibility = await this.access.documentVisibilityFilter(actor);
+      const originalScope = this.reportDocumentScope(snapshot.departmentId, snapshot.visibility, new Date(snapshot.capturedAt));
+      const readableScope = currentVisibility ? { AND: [originalScope, currentVisibility] } : originalScope;
+      const fingerprint = await this.prisma.$transaction((tx) => this.documentFingerprint(tx, readableScope), {
+        isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+        timeout: 120_000,
+      });
+      if (fingerprint !== snapshot.documentFingerprint) {
+        throw new ForbiddenException("Regenerate this report to verify its document access");
+      }
+    }
     const file = await this.prisma.fileObject.findUnique({ where: { id: run.fileId } });
     if (!file) throw new NotFoundException("Report file is not ready");
     return { run, file };
+  }
+
+  private reportDocumentScope(
+    departmentId: DepartmentMatch,
+    visibility: Prisma.DocumentWhereInput | undefined,
+    capturedAt: Date,
+  ): Prisma.DocumentWhereInput {
+    return { createdAt: { lte: capturedAt }, ...(departmentId ? { departmentId } : {}), ...(visibility ? { AND: [visibility] } : {}) };
+  }
+
+  private async documentFingerprint(db: Prisma.TransactionClient, scope: Prisma.DocumentWhereInput): Promise<string> {
+    const hash = createHash("sha256");
+    let after: string | undefined;
+    for (;;) {
+      const documents: { id: string }[] = await db.document.findMany({
+        where: after ? { AND: [scope, { id: { gt: after } }] } : scope,
+        select: { id: true },
+        orderBy: { id: "asc" },
+        take: 5_000,
+      });
+      for (const { id } of documents) hash.update(id).update("\n");
+      if (documents.length < 5_000) return hash.digest("hex");
+      after = documents.at(-1)?.id;
+    }
   }
 
   private async assertReportType(reportType: string) {
@@ -491,9 +545,29 @@ export class ReportsService {
     const departmentId: DepartmentMatch =
       contentDepartmentId ?? (this.access.isGlobal(actor) ? undefined : departmentMatch(actor.departmentId));
     let table: ReportTable;
+    let accessSnapshot: Prisma.InputJsonObject | undefined;
     try {
       const visibility = await this.access.documentVisibilityFilter(actor);
-      table = await this.buildReport(run.reportType, departmentId, visibility);
+      if (DOCUMENT_REPORTS.has(run.reportType)) {
+        const capturedAt = new Date();
+        const documentScope = this.reportDocumentScope(departmentId, visibility, capturedAt);
+        const generated = await this.prisma.$transaction(
+          async (tx) => ({
+            table: await this.buildReport(run.reportType, departmentId, documentScope, tx),
+            documentFingerprint: await this.documentFingerprint(tx, documentScope),
+          }),
+          { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 120_000 },
+        );
+        table = generated.table;
+        accessSnapshot = {
+          ...(departmentId ? { departmentId } : {}),
+          ...(visibility ? { visibility: visibility as Prisma.InputJsonObject } : {}),
+          capturedAt: capturedAt.toISOString(),
+          documentFingerprint: generated.documentFingerprint,
+        };
+      } else {
+        table = await this.buildReport(run.reportType, departmentId, visibility);
+      }
     } catch (error) {
       await this.prisma.reportRun.update({ where: { id: run.id }, data: { status: "failed", completedAt: new Date() } });
       throw error;
@@ -523,7 +597,8 @@ export class ReportsService {
       });
       const completed = await this.prisma.reportRun.update({
         where: { id: run.id },
-        data: { status: "completed", fileId: file.id, completedAt: new Date() },
+        data: { status: "completed", fileId: file.id, completedAt: new Date(), ...(accessSnapshot ? { accessSnapshot } : {}) },
+        omit: { accessSnapshot: true },
       });
       await this.audit.record({
         action: "report.run.complete",
@@ -536,7 +611,11 @@ export class ReportsService {
       await this.notifyRecipients(run.scheduleId, completed).catch(() => undefined);
       return completed;
     } catch {
-      return this.prisma.reportRun.update({ where: { id: run.id }, data: { status: "failed", completedAt: new Date() } });
+      return this.prisma.reportRun.update({
+        where: { id: run.id },
+        data: { status: "failed", completedAt: new Date() },
+        omit: { accessSnapshot: true },
+      });
     }
   }
 
@@ -571,6 +650,7 @@ export class ReportsService {
     reportType: string,
     departmentId: DepartmentMatch,
     visibility?: Prisma.DocumentWhereInput,
+    db: Prisma.TransactionClient = this.prisma,
   ): Promise<ReportTable> {
     const documentWhere: Prisma.DocumentWhereInput = {
       ...(departmentId ? { departmentId } : {}),
@@ -582,18 +662,18 @@ export class ReportsService {
     switch (reportType) {
       case "rpt-1": {
         const [departments, totals, archived] = await Promise.all([
-          this.prisma.department.findMany({
+          db.department.findMany({
             where: departmentId ? { id: departmentId } : {},
             orderBy: { name: "asc" },
             select: { id: true, code: true, name: true },
           }),
-          this.prisma.document.groupBy({
+          db.document.groupBy({
             by: ["departmentId"],
             where: documentWhere,
             _count: { _all: true },
             _sum: { sizeBytes: true },
           }),
-          this.prisma.document.groupBy({
+          db.document.groupBy({
             by: ["departmentId"],
             where: { ...documentWhere, status: DocumentStatus.ARCHIVED },
             _count: { _all: true },
@@ -616,7 +696,7 @@ export class ReportsService {
       case "rpt-2": {
         const now = new Date();
         const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 5, 1));
-        const documents = await this.prisma.document.findMany({
+        const documents = await db.document.findMany({
           where: { ...documentWhere, createdAt: { gte: from } },
           select: { createdAt: true, sizeBytes: true },
         });
@@ -639,7 +719,7 @@ export class ReportsService {
         return { title: `استخدام التخزين — ${this.today()}`, columns: ["الشهر", "الوثائق", "الحجم", "متوسط الوثيقة"], rows };
       }
       case "rpt-3": {
-        const grouped = await this.prisma.auditEvent.groupBy({
+        const grouped = await db.auditEvent.groupBy({
           by: ["actorId"],
           where: auditWhere,
           _count: { _all: true },
@@ -648,9 +728,7 @@ export class ReportsService {
           take: 200,
         });
         const actorIds = grouped.map((row) => row.actorId).filter((id): id is string => Boolean(id));
-        const users = actorIds.length
-          ? await this.prisma.user.findMany({ where: { id: { in: actorIds } }, select: { id: true, name: true } })
-          : [];
+        const users = actorIds.length ? await db.user.findMany({ where: { id: { in: actorIds } }, select: { id: true, name: true } }) : [];
         const names = new Map(users.map((user) => [user.id, user.name]));
         const rows = grouped.map((row) => [
           (row.actorId && names.get(row.actorId)) || "مستخدم غير معروف",
@@ -660,7 +738,7 @@ export class ReportsService {
         return { title: `نشاط المستخدمين — ${this.today()}`, columns: ["المستخدم", "الأحداث", "آخر نشاط"], rows };
       }
       case "rpt-4": {
-        const instances = await this.prisma.approvalInstance.findMany({
+        const instances = await db.approvalInstance.findMany({
           where: { completedAt: { not: null }, ...(hasDocumentScope ? { document: documentWhere } : {}) },
           orderBy: { completedAt: "desc" },
           take: 2000,
@@ -689,7 +767,7 @@ export class ReportsService {
         };
       }
       case "rpt-5": {
-        const items = await this.prisma.retentionItem.findMany({
+        const items = await db.retentionItem.findMany({
           where: hasDocumentScope ? { document: documentWhere } : {},
           orderBy: { dueAt: "asc" },
           take: 2000,
@@ -718,7 +796,7 @@ export class ReportsService {
         };
       }
       case "rpt-6": {
-        const events = await this.prisma.auditEvent.findMany({
+        const events = await db.auditEvent.findMany({
           where: auditWhere,
           orderBy: { ts: "desc" },
           take: 2000,
@@ -741,7 +819,7 @@ export class ReportsService {
       case "rpt-7":
         throw new BadRequestException("Error trends are recorded in the browser and cannot be generated on the server");
       case "rpt-8": {
-        const holds = await this.prisma.legalHold.findMany({
+        const holds = await db.legalHold.findMany({
           where: hasDocumentScope ? { documents: { some: { document: documentWhere } } } : {},
           orderBy: { placedAt: "desc" },
           take: 2000,

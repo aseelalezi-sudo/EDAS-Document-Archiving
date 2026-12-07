@@ -419,6 +419,7 @@ export class FilesService {
       },
     });
     if (!file) throw new NotFoundException("File not found");
+    if (file.storageKey.startsWith("reports/")) throw new ForbiddenException("Not allowed to access this file");
 
     const documents = file.versions.map((version) => version.document);
     if (documents.length > 0) {

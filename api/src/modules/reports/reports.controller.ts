@@ -13,7 +13,7 @@ import { CreateReportScheduleDto } from "./dto/create-report-schedule.dto";
 import { ListReportRunsQuery } from "./dto/list-report-runs.query";
 import { RunReportDto } from "./dto/run-report.dto";
 import { UpdateReportScheduleDto } from "./dto/update-report-schedule.dto";
-import { ReportsService } from "./reports.service";
+import { REPORT_RUN_READ_ROLES, ReportsService } from "./reports.service";
 
 @Controller("reports")
 export class ReportsController {
@@ -61,19 +61,19 @@ export class ReportsController {
   }
 
   @Get("runs")
-  @Roles(UserRole.SYSTEM_ADMIN, UserRole.DEPT_MANAGER, UserRole.ARCHIVIST, UserRole.AUDITOR)
+  @Roles(...REPORT_RUN_READ_ROLES)
   listRuns(@CurrentUser() principal: Principal, @Query() query: ListReportRunsQuery) {
     return this.reports.listRuns(principal, query);
   }
 
   @Post("runs")
-  @Roles(UserRole.SYSTEM_ADMIN, UserRole.DEPT_MANAGER, UserRole.ARCHIVIST, UserRole.AUDITOR)
+  @Roles(...REPORT_RUN_READ_ROLES)
   createRun(@CurrentUser() principal: Principal, @Body() dto: RunReportDto) {
     return this.reports.createRun(principal, dto);
   }
 
   @Get("runs/:id/download")
-  @Roles(UserRole.SYSTEM_ADMIN, UserRole.DEPT_MANAGER, UserRole.ARCHIVIST, UserRole.AUDITOR)
+  @Roles(...REPORT_RUN_READ_ROLES)
   downloadRun(@CurrentUser() principal: Principal, @Param("id") id: string, @Req() request: Request) {
     return this.reports.downloadRun(principal, id, { baseUrl: publicOrigin(request, this.config) });
   }

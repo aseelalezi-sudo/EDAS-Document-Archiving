@@ -141,7 +141,7 @@ describe("my tasks page", () => {
     expect(screen.getByText("قرار إداري")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "موافقة" }));
 
-    await waitFor(() => expect(store.decideApproval).toHaveBeenCalledWith("ap-1", "APPROVED"));
+    await waitFor(() => expect(store.decideApproval).toHaveBeenCalledWith("ap-1", 1, "APPROVED"));
     await waitFor(() => expect(app.toast).toHaveBeenCalledWith(expect.objectContaining({ title: "تمت الموافقة", message: "قرار إداري" })));
   });
 
@@ -160,7 +160,7 @@ describe("my tasks page", () => {
     expect(confirm).toBeEnabled();
     fireEvent.click(confirm);
 
-    await waitFor(() => expect(store.decideApproval).toHaveBeenCalledWith("ap-1", "REJECTED", "بيانات ناقصة"));
+    await waitFor(() => expect(store.decideApproval).toHaveBeenCalledWith("ap-1", 1, "REJECTED", "بيانات ناقصة"));
     await waitFor(() => expect(app.toast).toHaveBeenCalledWith(expect.objectContaining({ title: "رفض" })));
   });
 

@@ -115,7 +115,7 @@ function buildService(actor: Actor = SUPERVISOR) {
     },
     document: {
       findUnique: vi.fn(async () => DOCUMENT),
-      update: vi.fn().mockResolvedValue(DOCUMENT),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
   };
 
@@ -368,6 +368,21 @@ describe("ApprovalsService queries", () => {
 });
 
 describe("ApprovalsService submit", () => {
+  it("returns the committed approval when the initial notification fails", async () => {
+    const { service, notifications } = buildService();
+    notifications.pushToRole.mockRejectedValueOnce(new Error("delivery unavailable"));
+
+    await expect(service.submit(PRINCIPAL, { documentId: "doc-1" })).resolves.toMatchObject({ status: "PENDING" });
+  });
+
+  it("does not create an approval when the document can no longer transition", async () => {
+    const { service, prisma } = buildService();
+    prisma.document.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    await expect(service.submit(PRINCIPAL, { documentId: "doc-1" })).rejects.toThrow("not available for approval");
+    expect(prisma.approvalInstance.create).not.toHaveBeenCalled();
+  });
+
   it("reports a missing document", async () => {
     const { service, prisma } = buildService();
     prisma.document.findUnique.mockResolvedValue(null as never);
@@ -419,7 +434,10 @@ describe("ApprovalsService submit", () => {
     expect(prisma.approvalInstance.create).toHaveBeenCalledWith(
       expect.objectContaining({ data: { documentId: "doc-1", chainId: "chain-1", startedById: "user-sup" } }),
     );
-    expect(prisma.document.update).toHaveBeenCalledWith({ where: { id: "doc-1" }, data: { status: "IN_REVIEW" } });
+    expect(prisma.document.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: "doc-1" }),
+      data: { status: "IN_REVIEW" },
+    });
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({ action: "approval.submit", entityId: "doc-1", detail: expect.objectContaining({ comment: "للاطلاع" }) }),
       expect.anything(),
@@ -456,11 +474,44 @@ describe("ApprovalsService submit", () => {
 });
 
 describe("ApprovalsService decide", () => {
+  it("does not apply a repeated decision to a later step with the same role", async () => {
+    const { service, state, prisma } = buildService();
+    const chain = { ...CHAIN, steps: CHAIN.steps.map((step) => ({ ...step, role: "SUPERVISOR" })) };
+    state.instance = instance({ chain, decisions: [decision(1)] });
+
+    await expect(service.decide(PRINCIPAL, "ap-1", { stepOrder: 1, decision: "APPROVED" })).rejects.toThrow("approval step has changed");
+    expect(prisma.approvalDecision.create).not.toHaveBeenCalled();
+  });
+
+  it("does not record a decision when the document can no longer transition", async () => {
+    const { service, prisma } = buildService();
+    prisma.document.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    await expect(service.decide(PRINCIPAL, "ap-1", { stepOrder: 1, decision: "APPROVED" })).rejects.toThrow("not available for approval");
+    expect(prisma.approvalDecision.create).not.toHaveBeenCalled();
+  });
+
+  it("returns the committed decision when notification delivery fails", async () => {
+    const { service, notifications } = buildService();
+    notifications.pushToRole.mockRejectedValueOnce(new Error("delivery unavailable"));
+
+    await expect(service.decide(PRINCIPAL, "ap-1", { stepOrder: 1, decision: "APPROVED" })).resolves.toMatchObject({
+      currentStep: { order: 2 },
+    });
+  });
+
+  it("returns the completed result when notifying the requester fails", async () => {
+    const { service, notifications } = buildService();
+    notifications.push.mockRejectedValueOnce(new Error("delivery unavailable"));
+
+    await expect(service.decide(PRINCIPAL, "ap-1", { stepOrder: 1, decision: "REJECTED" })).resolves.toMatchObject({ status: "REJECTED" });
+  });
+
   it("honors a folder-level approval denial before recording a decision", async () => {
     const { service, access, prisma } = buildService();
     access.assert.mockRejectedValueOnce(new ForbiddenException());
 
-    await expect(service.decide(PRINCIPAL, "ap-1", { decision: "APPROVED" })).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.decide(PRINCIPAL, "ap-1", { stepOrder: 1, decision: "APPROVED" })).rejects.toBeInstanceOf(ForbiddenException);
     expect(access.assert).toHaveBeenCalledWith(PRINCIPAL, "APPROVE", DOCUMENT.folderId);
     expect(prisma.approvalDecision.create).not.toHaveBeenCalled();
   });
@@ -469,27 +520,31 @@ describe("ApprovalsService decide", () => {
     const { service, state } = buildService();
     state.instance = null;
 
-    await expect(service.decide(PRINCIPAL, "ap-404", { decision: "APPROVED" } as never)).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.decide(PRINCIPAL, "ap-404", { stepOrder: 1, decision: "APPROVED" } as never)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
   });
 
   it("refuses an instance that is no longer pending", async () => {
     const { service, state } = buildService();
     state.instance = instance({ status: "APPROVED" });
 
-    await expect(service.decide(PRINCIPAL, "ap-1", { decision: "APPROVED" } as never)).rejects.toThrow(/already APPROVED/);
+    await expect(service.decide(PRINCIPAL, "ap-1", { stepOrder: 1, decision: "APPROVED" } as never)).rejects.toThrow(/already APPROVED/);
   });
 
   it("refuses an instance whose chain lost its steps", async () => {
     const { service, state } = buildService();
     state.instance = instance({ chain: { ...CHAIN, steps: [] } });
 
-    await expect(service.decide(PRINCIPAL, "ap-1", { decision: "APPROVED" } as never)).rejects.toThrow(/no steps/);
+    await expect(service.decide(PRINCIPAL, "ap-1", { stepOrder: 1, decision: "APPROVED" } as never)).rejects.toThrow(/no steps/);
   });
 
   it("refuses a decision from the wrong role", async () => {
     const { service, prisma } = buildService({ ...SUPERVISOR, role: "AUDITOR" });
 
-    await expect(service.decide(PRINCIPAL, "ap-1", { decision: "APPROVED" } as never)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.decide(PRINCIPAL, "ap-1", { stepOrder: 1, decision: "APPROVED" } as never)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
     expect(prisma.approvalDecision.create).not.toHaveBeenCalled();
   });
 
@@ -500,25 +555,30 @@ describe("ApprovalsService decide", () => {
       clientVersion: "6.1.0",
     });
 
-    await expect(service.decide(PRINCIPAL, "ap-1", { decision: "APPROVED" } as never)).rejects.toBeInstanceOf(ConflictException);
+    await expect(service.decide(PRINCIPAL, "ap-1", { stepOrder: 1, decision: "APPROVED" } as never)).rejects.toBeInstanceOf(
+      ConflictException,
+    );
   });
 
   it("refuses to decide when another writer moved the instance first", async () => {
     const { service, state } = buildService();
     state.claimed = 0;
 
-    await expect(service.decide(PRINCIPAL, "ap-1", { decision: "APPROVED" } as never)).rejects.toThrow(/no longer pending/);
+    await expect(service.decide(PRINCIPAL, "ap-1", { stepOrder: 1, decision: "APPROVED" } as never)).rejects.toThrow(/no longer pending/);
   });
 
   it("keeps the instance pending and notifies the next role after an intermediate approval", async () => {
     const { service, prisma, notifications } = buildService();
 
-    const view = await service.decide(PRINCIPAL, "ap-1", { decision: "APPROVED", comment: "سليم" } as never);
+    const view = await service.decide(PRINCIPAL, "ap-1", { stepOrder: 1, decision: "APPROVED", comment: "سليم" } as never);
 
     expect(prisma.approvalDecision.create).toHaveBeenCalledWith({
       data: { instanceId: "ap-1", stepOrder: 1, decision: "APPROVED", comment: "سليم", decidedById: "user-sup" },
     });
-    expect(prisma.document.update).toHaveBeenLastCalledWith({ where: { id: "doc-1" }, data: { status: "IN_REVIEW" } });
+    expect(prisma.document.updateMany).toHaveBeenLastCalledWith({
+      where: expect.objectContaining({ id: "doc-1" }),
+      data: { status: "IN_REVIEW" },
+    });
     expect(notifications.pushToRole).toHaveBeenCalledWith(
       "DEPT_MANAGER",
       expect.objectContaining({ id: "doc-1" }),
@@ -533,9 +593,12 @@ describe("ApprovalsService decide", () => {
     state.instance = instance({ decisions: [decision(1)] });
     state.decisionRows = [decision(1)];
 
-    const view = await service.decide(PRINCIPAL, "ap-1", { decision: "APPROVED" } as never);
+    const view = await service.decide(PRINCIPAL, "ap-1", { stepOrder: 2, decision: "APPROVED" } as never);
 
-    expect(prisma.document.update).toHaveBeenLastCalledWith({ where: { id: "doc-1" }, data: { status: "APPROVED" } });
+    expect(prisma.document.updateMany).toHaveBeenLastCalledWith({
+      where: expect.objectContaining({ id: "doc-1" }),
+      data: { status: "APPROVED" },
+    });
     expect(notifications.push).toHaveBeenCalledWith(
       expect.objectContaining({ userId: "user-sup", title: "تم اعتماد الوثيقة", level: "SUCCESS" }),
     );
@@ -545,9 +608,12 @@ describe("ApprovalsService decide", () => {
   it("returns the document to draft and tells the requester on rejection", async () => {
     const { service, prisma, notifications } = buildService();
 
-    const view = await service.decide(PRINCIPAL, "ap-1", { decision: "REJECTED", comment: "ناقص" } as never);
+    const view = await service.decide(PRINCIPAL, "ap-1", { stepOrder: 1, decision: "REJECTED", comment: "ناقص" } as never);
 
-    expect(prisma.document.update).toHaveBeenLastCalledWith({ where: { id: "doc-1" }, data: { status: "DRAFT" } });
+    expect(prisma.document.updateMany).toHaveBeenLastCalledWith({
+      where: expect.objectContaining({ id: "doc-1" }),
+      data: { status: "DRAFT" },
+    });
     expect(notifications.push).toHaveBeenCalledWith(
       expect.objectContaining({ userId: "user-sup", title: "تم رفض الوثيقة", level: "ERROR" }),
     );
@@ -558,7 +624,7 @@ describe("ApprovalsService decide", () => {
     const { service, state } = buildService();
     state.instance = instance({ chainId: null });
 
-    const view = await service.decide(PRINCIPAL, "ap-1", { decision: "APPROVED" } as never);
+    const view = await service.decide(PRINCIPAL, "ap-1", { stepOrder: 1, decision: "APPROVED" } as never);
 
     expect(view.status).toBe("PENDING");
   });
@@ -567,14 +633,16 @@ describe("ApprovalsService decide", () => {
     const { service, prisma } = buildService();
     prisma.approvalInstance.findUnique.mockResolvedValueOnce(instance() as never).mockResolvedValueOnce(null as never);
 
-    await expect(service.decide(PRINCIPAL, "ap-1", { decision: "APPROVED" } as never)).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.decide(PRINCIPAL, "ap-1", { stepOrder: 1, decision: "APPROVED" } as never)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
   });
 
   it("refuses an instance that lost its chain entirely", async () => {
     const { service, state } = buildService();
     state.instance = instance({ chain: null });
 
-    await expect(service.decide(PRINCIPAL, "ap-1", { decision: "APPROVED" } as never)).rejects.toThrow(/no steps/);
+    await expect(service.decide(PRINCIPAL, "ap-1", { stepOrder: 1, decision: "APPROVED" } as never)).rejects.toThrow(/no steps/);
   });
 
   it("refuses an instance whose steps are all decided", async () => {
@@ -582,14 +650,14 @@ describe("ApprovalsService decide", () => {
     state.instance = instance({ decisions: [decision(1), decision(2)] });
     state.decisionRows = [decision(1), decision(2)];
 
-    await expect(service.decide(PRINCIPAL, "ap-1", { decision: "APPROVED" } as never)).rejects.toThrow(/no pending step/);
+    await expect(service.decide(PRINCIPAL, "ap-1", { stepOrder: 1, decision: "APPROVED" } as never)).rejects.toThrow(/no pending step/);
   });
 
   it("rethrows a decision failure that is not a duplicate step", async () => {
     const { service, state } = buildService();
     state.decisionError = new Error("database went away");
 
-    await expect(service.decide(PRINCIPAL, "ap-1", { decision: "APPROVED" } as never)).rejects.toThrow("database went away");
+    await expect(service.decide(PRINCIPAL, "ap-1", { stepOrder: 1, decision: "APPROVED" } as never)).rejects.toThrow("database went away");
   });
 
   it("reports an approval that vanished before it could be returned", async () => {
@@ -599,7 +667,9 @@ describe("ApprovalsService decide", () => {
       .mockResolvedValueOnce(instance() as never)
       .mockResolvedValueOnce(null as never);
 
-    await expect(service.decide(PRINCIPAL, "ap-1", { decision: "APPROVED" } as never)).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.decide(PRINCIPAL, "ap-1", { stepOrder: 1, decision: "APPROVED" } as never)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
   });
 
   it("completes an approval that nobody claimed without notifying anyone", async () => {
@@ -607,7 +677,7 @@ describe("ApprovalsService decide", () => {
     state.instance = instance({ decisions: [decision(1)], startedById: null });
     state.decisionRows = [decision(1)];
 
-    const view = await service.decide(PRINCIPAL, "ap-1", { decision: "APPROVED" } as never);
+    const view = await service.decide(PRINCIPAL, "ap-1", { stepOrder: 2, decision: "APPROVED" } as never);
 
     expect(view.status).toBe("APPROVED");
     expect(notifications.push).not.toHaveBeenCalled();
@@ -617,7 +687,7 @@ describe("ApprovalsService decide", () => {
   it("records a decision made by an actor without an identifier", async () => {
     const { service, prisma, audit } = buildService({ id: "", departmentId: "dept-fin", role: "SUPERVISOR" });
 
-    await service.decide(PRINCIPAL, "ap-1", { decision: "APPROVED" } as never);
+    await service.decide(PRINCIPAL, "ap-1", { stepOrder: 1, decision: "APPROVED" } as never);
 
     expect(prisma.approvalDecision.create).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ decidedById: null }) }),

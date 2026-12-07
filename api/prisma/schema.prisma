@@ -713,6 +713,7 @@ model ReportRun {
   departmentId  String?   @db.Uuid
   createdAt     DateTime  @default(now())
   completedAt   DateTime?
+  accessSnapshot Json?
 
   schedule ReportSchedule? @relation(fields: [scheduleId], references: [id], onDelete: SetNull)
   requestedBy User?        @relation(fields: [requestedById], references: [id], onDelete: SetNull)

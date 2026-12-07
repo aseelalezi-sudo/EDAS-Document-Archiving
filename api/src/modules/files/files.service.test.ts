@@ -8,6 +8,13 @@ import { FilesService, MIME_EXTENSIONS } from "./files.service";
 
 const CHECKSUM = "a".repeat(64);
 
+it("keeps generated reports out of the direct file download flow", async () => {
+  const { service, prisma } = buildService();
+  prisma.fileObject.findUnique.mockResolvedValue(fileObject({ storageKey: "reports/2026/run.pdf", uploadedById: "user-1", versions: [] }));
+
+  await expect(service.downloadUrl({ sub: "user-1" } as never, "file-1")).rejects.toBeInstanceOf(ForbiddenException);
+});
+
 function buildService(actor: Record<string, unknown> = { id: "user-1", departmentId: "dept-1", role: "EMPLOYEE" }) {
   const usedTickets = new Set<string>();
   const prisma = {
